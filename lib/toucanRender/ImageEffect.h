@@ -87,7 +87,14 @@ namespace toucan
         //! Held while an instance renders, for a plugin whose render is not
         //! thread safe.
         std::shared_ptr<std::mutex> renderMutex = std::make_shared<std::mutex>();
+
+        //! Log an error from an action, the first time it happens: the graph
+        //! is built for every frame.
+        std::function<void(const std::string&)> logError;
     };
+
+    //! Get the name of a status.
+    std::string getStatusName(OfxStatus);
 
     //! Image effect clip: its properties, and its image while the instance
     //! renders.
@@ -190,5 +197,6 @@ namespace toucan
         OTIO_NS::AnyDictionary _metaData;
         ImageEffectInfo _info;
         std::string _context;
+        bool _created = false;
     };
 }

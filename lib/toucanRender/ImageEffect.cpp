@@ -289,6 +289,30 @@ namespace toucan
         }
     }
 
+    std::string getStatusName(OfxStatus status)
+    {
+        switch (status)
+        {
+        case kOfxStatOK: return "kOfxStatOK";
+        case kOfxStatFailed: return "kOfxStatFailed";
+        case kOfxStatErrFatal: return "kOfxStatErrFatal";
+        case kOfxStatErrUnknown: return "kOfxStatErrUnknown";
+        case kOfxStatErrMissingHostFeature: return "kOfxStatErrMissingHostFeature";
+        case kOfxStatErrUnsupported: return "kOfxStatErrUnsupported";
+        case kOfxStatErrExists: return "kOfxStatErrExists";
+        case kOfxStatErrFormat: return "kOfxStatErrFormat";
+        case kOfxStatErrMemory: return "kOfxStatErrMemory";
+        case kOfxStatErrBadHandle: return "kOfxStatErrBadHandle";
+        case kOfxStatErrBadIndex: return "kOfxStatErrBadIndex";
+        case kOfxStatErrValue: return "kOfxStatErrValue";
+        case kOfxStatReplyYes: return "kOfxStatReplyYes";
+        case kOfxStatReplyNo: return "kOfxStatReplyNo";
+        case kOfxStatReplyDefault: return "kOfxStatReplyDefault";
+        default: break;
+        }
+        return std::to_string(status);
+    }
+
     bool anyToDouble(const std::any& a, double& out)
     {
         if (a.type() == typeid(double)) out = std::any_cast<double>(a);
@@ -961,21 +985,30 @@ namespace toucan
         }
 
         // Create the plugin instance.
-        OfxStatus ofxStatus = _plugin.ofxPlugin->mainEntry(
+        const OfxStatus ofxStatus = _plugin.ofxPlugin->mainEntry(
             kOfxActionCreateInstance,
             &_handle,
             nullptr,
             nullptr);
+        _created = kOfxStatOK == ofxStatus || kOfxStatReplyDefault == ofxStatus;
+        if (!_created && _plugin.logError)
+        {
+            _plugin.logError("Cannot create an instance: " + getStatusName(ofxStatus) +
+                "; the effect is skipped");
+        }
     }
 
     ImageEffectNode::~ImageEffectNode()
     {
         // Destroy the plugin instance.
-        OfxStatus ofxStatus = _plugin.ofxPlugin->mainEntry(
-            kOfxActionDestroyInstance,
-            &_handle,
-            nullptr,
-            nullptr);
+        if (_created)
+        {
+            _plugin.ofxPlugin->mainEntry(
+                kOfxActionDestroyInstance,
+                &_handle,
+                nullptr,
+                nullptr);
+        }
     }
 
     OIIO::ImageBuf ImageEffectNode::exec()
@@ -1017,6 +1050,12 @@ namespace toucan
         else
         {
             return out;
+        }
+
+        // An effect whose instance could not be created is skipped.
+        if (!_created)
+        {
+            return !inputs.empty() ? inputs[0].second : out;
         }
 
         // The output, the size of the first input unless the metadata says.
@@ -1359,7 +1398,7 @@ namespace toucan
                 &_handle,
                 (OfxPropertySetHandle)&sequenceArgs,
                 nullptr);
-            _plugin.ofxPlugin->mainEntry(
+            const OfxStatus renderStatus = _plugin.ofxPlugin->mainEntry(
                 kOfxImageEffectActionRender,
                 &_handle,
                 (OfxPropertySetHandle)&args,
@@ -1370,9 +1409,19 @@ namespace toucan
                 (OfxPropertySetHandle)&sequenceArgs,
                 nullptr);
 
-            // The graph's images are not premultiplied.
-            if (kOfxImagePreMultiplied == outputPremult && 4 == out.spec().nchannels)
+            if (renderStatus != kOfxStatOK)
             {
+                // A failed render is skipped.
+                if (_plugin.logError)
+                {
+                    _plugin.logError("Render failed: " + getStatusName(renderStatus) +
+                        "; the effect is skipped");
+                }
+                out = !inputs.empty() ? inputs[0].second : OIIO::ImageBuf();
+            }
+            else if (kOfxImagePreMultiplied == outputPremult && 4 == out.spec().nchannels)
+            {
+                // The graph's images are not premultiplied.
                 OIIO::ImageBufAlgo::unpremult(out, out);
             }
         }

@@ -14,6 +14,7 @@
 #include <cstring>
 #include <iostream>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <thread>
 #include <vector>
@@ -32,6 +33,27 @@ namespace toucan
         // current thread is one.
         thread_local unsigned int threadIndex = 0;
         thread_local bool spawnedThread = false;
+
+        // Where plugins' messages go.
+        std::mutex logMutex;
+        std::weak_ptr<ftk::LogSystem> logSystemWeak;
+
+        void printLog(const std::string& prefix, const std::string& text, ftk::LogType type)
+        {
+            std::shared_ptr<ftk::LogSystem> logSystem;
+            {
+                std::lock_guard<std::mutex> lock(logMutex);
+                logSystem = logSystemWeak.lock();
+            }
+            if (logSystem)
+            {
+                logSystem->print(prefix, text, type);
+            }
+            else
+            {
+                std::cerr << prefix << ": " << text << std::endl;
+            }
+        }
 
         void setStrings(PropertySet& props, const char* property, const std::vector<const char*>& values)
         {
@@ -95,7 +117,7 @@ namespace toucan
             props.setInt(kOfxParamHostPropSupportsChoiceAnimation, 0, 1);
             props.setInt(kOfxParamHostPropSupportsBooleanAnimation, 0, 1);
             props.setInt(kOfxParamHostPropSupportsCustomAnimation, 0, 0);
-            props.setInt(kOfxParamHostPropSupportsStrChoice, 0, 0);
+            props.setInt(kOfxParamHostPropSupportsStrChoice, 0, 1);
             props.setInt(kOfxParamHostPropSupportsParametricAnimation, 0, 0);
             props.setInt(kOfxParamHostPropMaxParameters, 0, -1);
             props.setInt(kOfxParamHostPropMaxPages, 0, 0);
@@ -168,15 +190,36 @@ namespace toucan
             return out;
         }
 
-        // There is no interface: messages go to the error stream, and there
-        // is no one to answer a question.
-        OfxStatus printMessage(const char* messageType, const char* format, va_list args)
+        // Messages go to the log, under the plugin's identifier. There is no
+        // interface, so no one to answer a question.
+        OfxStatus printMessage(void* handle, const char* messageType, const char* format, va_list args)
         {
-            if (messageType && strcmp(messageType, kOfxMessageQuestion) == 0)
-                return kOfxStatFailed;
-            std::cerr << "OpenFX " << (messageType ? messageType : "message") << ": " <<
-                formatMessage(format, args) << std::endl;
-            return kOfxStatOK;
+            std::string prefix = "OpenFX";
+            const ImageEffectHandle* effect = (const ImageEffectHandle*)handle;
+            if (effect && effect->plugin && effect->plugin->ofxPlugin)
+            {
+                prefix += std::string(" ") + effect->plugin->ofxPlugin->pluginIdentifier;
+            }
+            std::string text = formatMessage(format, args);
+            ftk::LogType type = ftk::LogType::Message;
+            const std::string kind = messageType ? messageType : "";
+            OfxStatus out = kOfxStatOK;
+            if (kOfxMessageError == kind || kOfxMessageFatal == kind)
+            {
+                type = ftk::LogType::Error;
+            }
+            else if (kOfxMessageWarning == kind)
+            {
+                type = ftk::LogType::Warning;
+            }
+            else if (kOfxMessageQuestion == kind)
+            {
+                type = ftk::LogType::Warning;
+                text += " (a question, with no one to answer it)";
+                out = kOfxStatFailed;
+            }
+            printLog(prefix, text, type);
+            return out;
         }
 
         typedef std::vector<std::pair<double, double> > Curve;
@@ -233,6 +276,10 @@ namespace toucan
     {
         _propSet.setPointer("host", 0, this);
         setHostProperties(_propSet);
+        {
+            std::lock_guard<std::mutex> lock(logMutex);
+            logSystemWeak = context->getSystem<ftk::LogSystem>();
+        }
 
         _host.host = (OfxPropertySetHandle)&_propSet;
         _host.fetchSuite = &_fetchSuite;
@@ -644,8 +691,21 @@ namespace toucan
                         {
                         case kOfxStatOK:
                         case kOfxStatReplyDefault:
+                        {
                             _plugins.push_back({ plugin, ofxPlugin, getBundlePath(path) });
+                            const std::string prefix = std::string("OpenFX ") + ofxPlugin->pluginIdentifier;
+                            auto logged = std::make_shared<std::pair<std::mutex, std::set<std::string> > >();
+                            _plugins.back().logError = [prefix, logged](const std::string& text)
+                            {
+                                {
+                                    std::lock_guard<std::mutex> lock(logged->first);
+                                    if (!logged->second.insert(text).second)
+                                        return;
+                                }
+                                printLog(prefix, text, ftk::LogType::Error);
+                            };
                             break;
+                        }
                         case kOfxStatErrFatal:
                         {
                             std::stringstream ss;
@@ -902,6 +962,8 @@ namespace toucan
             else if (kOfxParamTypeBoolean == type) { out.count = 1; out.kind = ParamShape::Int; }
             else if (kOfxParamTypeChoice == type) { out.count = 1; out.kind = ParamShape::Int; }
             else if (kOfxParamTypeString == type) { out.count = 1; out.kind = ParamShape::String; }
+            else if (kOfxParamTypeCustom == type) { out.count = 1; out.kind = ParamShape::String; }
+            else if ("OfxParamTypeStrChoice" == type) { out.count = 1; out.kind = ParamShape::String; }
             return out;
         }
     }
@@ -1189,11 +1251,11 @@ namespace toucan
         return reinterpret_cast<std::recursive_mutex*>(mutex)->try_lock() ? kOfxStatOK : kOfxStatFailed;
     }
 
-    OfxStatus ImageEffectHost::_message(void*, const char* messageType, const char*, const char* format, ...)
+    OfxStatus ImageEffectHost::_message(void* handle, const char* messageType, const char*, const char* format, ...)
     {
         va_list args;
         va_start(args, format);
-        const OfxStatus out = printMessage(messageType, format, args);
+        const OfxStatus out = printMessage(handle, messageType, format, args);
         va_end(args);
         return out;
     }
@@ -1204,7 +1266,7 @@ namespace toucan
             return kOfxStatErrBadHandle;
         va_list args;
         va_start(args, format);
-        const OfxStatus out = printMessage(messageType, format, args);
+        const OfxStatus out = printMessage(handle, messageType, format, args);
         va_end(args);
         return out;
     }
