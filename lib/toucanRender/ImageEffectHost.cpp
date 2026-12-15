@@ -311,7 +311,30 @@ namespace toucan
         {
             if (name == plugin.ofxPlugin->pluginIdentifier)
             {
-                out = std::make_shared<ImageEffectNode>(plugin, metaData, name, inputs, info);
+                // The instance of what the effect belongs to, if it has one
+                // already.
+                size_t inputCount = 0;
+                for (const auto& input : inputs)
+                {
+                    if (input)
+                    {
+                        ++inputCount;
+                    }
+                }
+                std::shared_ptr<ImageEffectInstance> instance;
+                if (info.instances && info.owner)
+                {
+                    instance = info.instances->get(info.owner, &plugin, inputCount);
+                }
+                if (!instance)
+                {
+                    instance = createImageEffectInstance(shared_from_this(), plugin, metaData, inputs, info);
+                    if (info.instances && info.owner)
+                    {
+                        info.instances->add(info.owner, &plugin, inputCount, instance);
+                    }
+                }
+                out = std::make_shared<ImageEffectNode>(plugin, instance, metaData, name, inputs, info);
                 break;
             }
         }
@@ -403,7 +426,7 @@ namespace toucan
             const ImageEffectParam* param = (const ImageEffectParam*)handle;
             if (!param || !numberOfKeys)
                 return kOfxStatErrBadHandle;
-            *numberOfKeys = static_cast<unsigned int>(param->keys.size());
+            *numberOfKeys = param->animates ? static_cast<unsigned int>(param->keys.size()) : 0;
             return kOfxStatOK;
         };
         _parameterSuite.paramGetKeyTime = [](OfxParamHandle handle, unsigned int nth, OfxTime* time) -> OfxStatus
@@ -411,7 +434,7 @@ namespace toucan
             const ImageEffectParam* param = (const ImageEffectParam*)handle;
             if (!param || !time)
                 return kOfxStatErrBadHandle;
-            if (nth >= param->keys.size())
+            if (!param->animates || nth >= param->keys.size())
                 return kOfxStatErrBadIndex;
             *time = param->keys[nth].first;
             return kOfxStatOK;
@@ -423,7 +446,7 @@ namespace toucan
             if (!param || !index)
                 return kOfxStatErrBadHandle;
             const double delta = 1e-6;
-            const int n = static_cast<int>(param->keys.size());
+            const int n = param->animates ? static_cast<int>(param->keys.size()) : 0;
             if (0 == direction)
             {
                 for (int i = 0; i < n; ++i)

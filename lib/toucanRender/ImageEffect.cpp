@@ -674,20 +674,116 @@ namespace toucan
         clip.hasImage = false;
     }
 
-    ImageEffectNode::ImageEffectNode(
+    namespace
+    {
+        // What changes from frame to frame: the time, and the range around
+        // it.
+        void applyFrame(ImageEffectInstance& instance, const ImageEffectInfo& info)
+        {
+            const double rate = info.time.rate() > 0.0 ? info.time.rate() : info.range.duration().rate();
+            instance.time = info.time.value();
+            instance.firstTime = info.time.value();
+            instance.lastTime = info.time.value();
+            if (info.range.duration().value() > 0.0)
+            {
+                instance.firstTime = info.range.start_time().value();
+                instance.lastTime = info.range.end_time_inclusive().value();
+            }
+            for (auto& param : instance.params)
+            {
+                param.second.time = info.time.value();
+            }
+            auto& props = instance.propSet;
+            props.setDouble(kOfxImageEffectPropFrameRate, 0, rate);
+            props.setDouble(kOfxImageEffectInstancePropEffectDuration, 0, info.range.duration().value());
+            if (info.projectSize.x > 0 && info.projectSize.y > 0)
+            {
+                setProjectSize(props, info.projectSize.x, info.projectSize.y);
+            }
+            const double frameRange[] = { instance.firstTime, instance.lastTime };
+            for (auto& clip : instance.clips)
+            {
+                clip.second.props.setDouble(kOfxImageEffectPropFrameRate, 0, rate);
+                clip.second.props.setDouble(kOfxImageEffectPropUnmappedFrameRate, 0, rate);
+                clip.second.props.setDoubleN(kOfxImageEffectPropFrameRange, 2, frameRange);
+                clip.second.props.setDoubleN(kOfxImageEffectPropUnmappedFrameRange, 2, frameRange);
+            }
+        }
+    }
+
+    ImageEffectInstance::ImageEffectInstance(
+        const std::shared_ptr<ImageEffectHost>& host,
+        ImageEffectPlugin& plugin) :
+        host(host),
+        plugin(&plugin),
+        handle{ &plugin, this }
+    {}
+
+    ImageEffectInstance::~ImageEffectInstance()
+    {
+        if (created)
+        {
+            plugin->ofxPlugin->mainEntry(
+                kOfxActionDestroyInstance,
+                &handle,
+                nullptr,
+                nullptr);
+        }
+    }
+
+    ImageEffectInstanceCache::ImageEffectInstanceCache()
+    {}
+
+    bool ImageEffectInstanceCache::Key::operator == (const Key& other) const
+    {
+        return owner == other.owner && plugin == other.plugin && inputCount == other.inputCount;
+    }
+
+    std::shared_ptr<ImageEffectInstance> ImageEffectInstanceCache::get(
+        const void* owner,
+        const ImageEffectPlugin* plugin,
+        size_t inputCount)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        const Key key{ owner, plugin, inputCount };
+        for (auto i = _items.begin(); i != _items.end(); ++i)
+        {
+            if (i->first == key)
+            {
+                _items.splice(_items.begin(), _items, i);
+                return _items.front().second;
+            }
+        }
+        return nullptr;
+    }
+
+    void ImageEffectInstanceCache::add(
+        const void* owner,
+        const ImageEffectPlugin* plugin,
+        size_t inputCount,
+        const std::shared_ptr<ImageEffectInstance>& instance)
+    {
+        // The least recently used go first. A node still rendering with
+        // one keeps it.
+        std::lock_guard<std::mutex> lock(_mutex);
+        _items.push_front({ Key{ owner, plugin, inputCount }, instance });
+        while (_items.size() > 64)
+        {
+            _items.pop_back();
+        }
+    }
+
+    std::shared_ptr<ImageEffectInstance> createImageEffectInstance(
+        const std::shared_ptr<ImageEffectHost>& host,
         ImageEffectPlugin& plugin,
         const OTIO_NS::AnyDictionary& metaData,
-        const std::string& name,
         const std::vector<std::shared_ptr<IImageNode> >& inputs,
-        const ImageEffectInfo& info) :
-        IImageNode(name, inputs),
-        _plugin(plugin),
-        _instance(new ImageEffectInstance),
-        _handle{ &plugin, _instance.get() },
-        _metaData(metaData),
-        _info(info)
+        const ImageEffectInfo& info)
     {
-        _time = info.time;
+        auto out = std::make_shared<ImageEffectInstance>(host, plugin);
+        ImageEffectInstance* _instance = out.get();
+        ImageEffectPlugin& _plugin = plugin;
+        std::string& _context = out->context;
 
         // Choose the context from the inputs: a plugin may support more than
         // one, and the first it lists may not be the one that fits.
@@ -720,29 +816,16 @@ namespace toucan
             _context = plugin.contexts.front();
         }
 
-        // The instance's time, and the range around it.
-        _instance->time = info.time.value();
-        _instance->firstTime = info.time.value();
-        _instance->lastTime = info.time.value();
-        if (info.range.duration().value() > 0.0)
-        {
-            _instance->firstTime = info.range.start_time().value();
-            _instance->lastTime = info.range.end_time_inclusive().value();
-        }
-
         // The instance's properties.
-        const double rate = info.time.rate() > 0.0 ? info.time.rate() : info.range.duration().rate();
         auto& props = _instance->propSet;
         props.setString(kOfxPropType, 0, kOfxTypeImageEffectInstance);
         props.setString(kOfxImageEffectPropContext, 0, _context.c_str());
         props.setPointer(kOfxPropInstanceData, 0, nullptr);
         setProjectSize(props, info.projectSize.x, info.projectSize.y);
         props.setDouble(kOfxImageEffectPropProjectPixelAspectRatio, 0, 1.0);
-        props.setDouble(kOfxImageEffectInstancePropEffectDuration, 0, info.range.duration().value());
         props.setInt(kOfxImageEffectInstancePropSequentialRender, 0, 0);
         props.setInt(kOfxImageEffectPropSupportsTiles, 0, 0);
         props.setString(kOfxImageEffectPropOpenGLRenderSupported, 0, "false");
-        props.setDouble(kOfxImageEffectPropFrameRate, 0, rate);
         props.setInt(kOfxPropIsInteractive, 0, 0);
 
         // The clips, with the inputs connected by the context's names.
@@ -755,12 +838,6 @@ namespace toucan
         {
             inputIndex[kOfxImageEffectTransitionSourceFromClipName] = 0;
             inputIndex[kOfxImageEffectTransitionSourceToClipName] = 1;
-        }
-        double frameRange[] = { info.time.value(), info.time.value() };
-        if (info.range.duration().value() > 0.0)
-        {
-            frameRange[0] = info.range.start_time().value();
-            frameRange[1] = info.range.end_time_inclusive().value();
         }
         for (const auto& i : plugin.clipPropSets)
         {
@@ -787,10 +864,6 @@ namespace toucan
             }
             clip.props.setString(kOfxImageEffectPropPreMultiplication, 0, kOfxImageUnPreMultiplied);
             clip.props.setDouble(kOfxImagePropPixelAspectRatio, 0, 1.0);
-            clip.props.setDouble(kOfxImageEffectPropFrameRate, 0, rate);
-            clip.props.setDouble(kOfxImageEffectPropUnmappedFrameRate, 0, rate);
-            clip.props.setDoubleN(kOfxImageEffectPropFrameRange, 2, frameRange);
-            clip.props.setDoubleN(kOfxImageEffectPropUnmappedFrameRange, 2, frameRange);
             clip.props.setString(kOfxImageClipPropFieldOrder, 0, kOfxImageFieldNone);
             clip.props.setInt(kOfxImageClipPropContinuousSamples, 0, 0);
         }
@@ -910,8 +983,8 @@ namespace toucan
         //         "interpolation": "linear",
         //         "keys": [[time, value], ...] } } }
         //
-        // A parameter that does not animate takes its value at the render
-        // time, and has no keys.
+        // A parameter that does not animate takes its value at each frame,
+        // and has no keys.
         const auto toucanData = metaData.find("toucan");
         if (toucanData != metaData.end() && toucanData->second.type() == typeid(OTIO_NS::AnyDictionary))
         {
@@ -958,58 +1031,45 @@ namespace toucan
                     }
                     int animates = 1;
                     out.props.getInt(kOfxParamPropAnimates, 0, &animates);
-                    if (!animates && !out.keys.empty())
-                    {
-                        out.value = getParamStepValue(out, info.time.value());
-                        if (!isParamStepped(out))
-                        {
-                            const auto d = getParamDoubles(out, info.time.value());
-                            if (1 == d.size())
-                            {
-                                out.value = d[0];
-                            }
-                            else
-                            {
-                                OTIO_NS::AnyVector v(d.begin(), d.end());
-                                out.value = v;
-                            }
-                        }
-                        out.keys.clear();
-                    }
+                    out.animates = animates != 0;
                 }
             }
         }
-        for (auto& param : _instance->params)
-        {
-            param.second.time = info.time.value();
-        }
+        applyFrame(*out, info);
 
         // Create the plugin instance.
         const OfxStatus ofxStatus = _plugin.ofxPlugin->mainEntry(
             kOfxActionCreateInstance,
-            &_handle,
+            &out->handle,
             nullptr,
             nullptr);
-        _created = kOfxStatOK == ofxStatus || kOfxStatReplyDefault == ofxStatus;
-        if (!_created && _plugin.logError)
+        out->created = kOfxStatOK == ofxStatus || kOfxStatReplyDefault == ofxStatus;
+        if (!out->created && _plugin.logError)
         {
             _plugin.logError("Cannot create an instance: " + getStatusName(ofxStatus) +
                 "; the effect is skipped");
         }
+        return out;
+    }
+
+    ImageEffectNode::ImageEffectNode(
+        ImageEffectPlugin& plugin,
+        const std::shared_ptr<ImageEffectInstance>& instance,
+        const OTIO_NS::AnyDictionary& metaData,
+        const std::string& name,
+        const std::vector<std::shared_ptr<IImageNode> >& inputs,
+        const ImageEffectInfo& info) :
+        IImageNode(name, inputs),
+        _plugin(plugin),
+        _instance(instance),
+        _metaData(metaData),
+        _info(info)
+    {
+        _time = info.time;
     }
 
     ImageEffectNode::~ImageEffectNode()
-    {
-        // Destroy the plugin instance.
-        if (_created)
-        {
-            _plugin.ofxPlugin->mainEntry(
-                kOfxActionDestroyInstance,
-                &_handle,
-                nullptr,
-                nullptr);
-        }
-    }
+    {}
 
     OIIO::ImageBuf ImageEffectNode::exec()
     {
@@ -1023,7 +1083,7 @@ namespace toucan
         {
             anyToVec(std::any_cast<OTIO_NS::AnyVector>(i->second), size);
         }
-        const std::string& context = _context;
+        const std::string& context = _instance->context;
         if (context == kOfxImageEffectContextGenerator)
         {
             if (0 == size.x || 0 == size.y)
@@ -1053,10 +1113,15 @@ namespace toucan
         }
 
         // An effect whose instance could not be created is skipped.
-        if (!_created)
+        if (!_instance->created)
         {
             return !inputs.empty() ? inputs[0].second : out;
         }
+
+        // The instance renders one frame at a time: other frames may be
+        // asked for from other threads.
+        std::lock_guard<std::mutex> instanceLock(_instance->mutex);
+        applyFrame(*_instance, _info);
 
         // The output, the size of the first input unless the metadata says.
         OIIO::ImageSpec spec;
@@ -1184,7 +1249,7 @@ namespace toucan
             outArgs.setInt(kOfxImageEffectFrameVarying, 0, 0);
             const OfxStatus status = _plugin.ofxPlugin->mainEntry(
                 kOfxImageEffectActionGetClipPreferences,
-                &_handle,
+                &_instance->handle,
                 nullptr,
                 (OfxPropertySetHandle)&outArgs);
             if (kOfxStatOK == status)
@@ -1311,7 +1376,7 @@ namespace toucan
             outArgs.setDoubleN(kOfxImageEffectPropRegionOfDefinition, 4, &rod.x1);
             if (kOfxStatOK == _plugin.ofxPlugin->mainEntry(
                 kOfxImageEffectActionGetRegionOfDefinition,
-                &_handle,
+                &_instance->handle,
                 (OfxPropertySetHandle)&inArgs,
                 (OfxPropertySetHandle)&outArgs))
             {
@@ -1348,7 +1413,7 @@ namespace toucan
             outArgs.setDouble(kOfxPropTime, 0, _time.value());
             if (kOfxStatOK == _plugin.ofxPlugin->mainEntry(
                 kOfxImageEffectActionIsIdentity,
-                &_handle,
+                &_instance->handle,
                 (OfxPropertySetHandle)&inArgs,
                 (OfxPropertySetHandle)&outArgs))
             {
@@ -1395,17 +1460,17 @@ namespace toucan
             }
             _plugin.ofxPlugin->mainEntry(
                 kOfxImageEffectActionBeginSequenceRender,
-                &_handle,
+                &_instance->handle,
                 (OfxPropertySetHandle)&sequenceArgs,
                 nullptr);
             const OfxStatus renderStatus = _plugin.ofxPlugin->mainEntry(
                 kOfxImageEffectActionRender,
-                &_handle,
+                &_instance->handle,
                 (OfxPropertySetHandle)&args,
                 nullptr);
             _plugin.ofxPlugin->mainEntry(
                 kOfxImageEffectActionEndSequenceRender,
-                &_handle,
+                &_instance->handle,
                 (OfxPropertySetHandle)&sequenceArgs,
                 nullptr);
 

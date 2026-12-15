@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <toucanRender/ImageEffect.h>
 #include <toucanRender/ImageNode.h>
 #include <toucanRender/TimelineWrapper.h>
 
@@ -114,6 +115,9 @@ namespace toucan
         std::recursive_mutex _buildMutex;
         std::shared_ptr<std::mutex> _readMutex = std::make_shared<std::mutex>();
         bool _fetching = false;
+
+        // Plugin instances, by what they belong to.
+        std::shared_ptr<ImageEffectInstanceCache> _instances;
 
         // Effects' inputs at other times, for effects that read them.
         std::mutex _cacheMutex;

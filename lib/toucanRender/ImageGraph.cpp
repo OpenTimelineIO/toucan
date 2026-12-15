@@ -86,12 +86,50 @@ namespace toucan
         ImageEffectInfo getEffectInfo(
             const OTIO_NS::RationalTime& time,
             const OTIO_NS::TimeRange& range,
-            const IMATH_NAMESPACE::V2i& projectSize)
+            const IMATH_NAMESPACE::V2i& projectSize,
+            const void* owner,
+            const std::shared_ptr<ImageEffectInstanceCache>& instances)
         {
             ImageEffectInfo out;
             out.time = time;
             out.range = range;
             out.projectSize = projectSize;
+            out.owner = owner;
+            out.instances = instances;
+            return out;
+        }
+
+        // A transition's progress through its range, as keyframes, for
+        // toucan's "value" parameter and OpenFX's "Transition" parameter.
+        OTIO_NS::AnyDictionary getTransitionMetaData(
+            const OTIO_NS::AnyDictionary& metaData,
+            const OTIO_NS::TimeRange& range,
+            double rate)
+        {
+            OTIO_NS::AnyDictionary out = metaData;
+            out["value"] = 0.0;
+            OTIO_NS::AnyDictionary toucan;
+            const auto i = metaData.find("toucan");
+            if (i != metaData.end() && i->second.type() == typeid(OTIO_NS::AnyDictionary))
+            {
+                toucan = std::any_cast<const OTIO_NS::AnyDictionary&>(i->second);
+            }
+            OTIO_NS::AnyDictionary keyframes;
+            const auto j = toucan.find("keyframes");
+            if (j != toucan.end() && j->second.type() == typeid(OTIO_NS::AnyDictionary))
+            {
+                keyframes = std::any_cast<const OTIO_NS::AnyDictionary&>(j->second);
+            }
+            const double start = range.start_time().rescaled_to(rate).value();
+            const double end = start + range.duration().rescaled_to(rate).value();
+            OTIO_NS::AnyDictionary progress;
+            progress["keys"] = OTIO_NS::AnyVector{
+                OTIO_NS::AnyVector{ start, 0.0 },
+                OTIO_NS::AnyVector{ end, 1.0 } };
+            keyframes["value"] = progress;
+            keyframes[kOfxImageEffectTransitionParamName] = progress;
+            toucan["keyframes"] = keyframes;
+            out["toucan"] = toucan;
             return out;
         }
 
@@ -125,6 +163,7 @@ namespace toucan
     {
         _readCache.setMax(20);
         _cache.setMax(512 * 1024 * 1024);
+        _instances = std::make_shared<ImageEffectInstanceCache>();
 
         // Get the image information from the first video clip.
         for (auto clip : getVideoClips(_timelineWrapper->getTimeline()))
@@ -260,13 +299,17 @@ namespace toucan
     std::shared_ptr<IImageNode> ImageGraph::_stack(const OTIO_NS::RationalTime& t)
     {
         // Set the background color.
+        auto stack = _timelineWrapper->getTimeline()->tracks();
         OTIO_NS::AnyDictionary metaData;
         metaData["size"] = vecToAny(_imageSize);
         metaData["color"] = vecToAny(IMATH_NAMESPACE::V4f(0.F, 0.F, 0.F, 1.F));
-        auto node = _host->createNode(metaData, "toucan:Fill");
+        auto node = _host->createNode(
+            metaData,
+            "toucan:Fill",
+            {},
+            getEffectInfo(t, OTIO_NS::TimeRange(), _imageSize, stack, _instances));
 
         // Loop over the tracks.
-        auto stack = _timelineWrapper->getTimeline()->tracks();
         for (const auto& i : stack->children())
         {
             if (auto track = OTIO_NS::dynamic_retainer_cast<OTIO_NS::Track>(i))
@@ -361,20 +404,20 @@ namespace toucan
                 {
                     if (auto prevItem = OTIO_NS::dynamic_retainer_cast<OTIO_NS::Item>(prev2))
                     {
-                        const double value =
-                            (time - trimmedRangeInParent.value().start_time()).value() /
-                            trimmedRangeInParent.value().duration().value();
-
                         auto a = _item(
                             track->transformed_time(time, prevItem),
                             prevItem);
 
-                        auto metaData = prevTransition->metadata();
-                        metaData["value"] = value;
+                        const auto metaData = getTransitionMetaData(
+                            prevTransition->metadata(),
+                            trimmedRangeInParent.value(),
+                            time.rate());
                         ImageEffectInfo info = getEffectInfo(
                             time,
                             trimmedRangeInParent.value(),
-                            _imageSize);
+                            _imageSize,
+                            prevTransition.value,
+                            _instances);
                         const size_t otherIndex = 0;
                         auto otherAt = _nodeAt([this, track, other = prevItem](const OTIO_NS::RationalTime& t)
                         {
@@ -410,20 +453,20 @@ namespace toucan
                 {
                     if (auto nextItem = OTIO_NS::dynamic_retainer_cast<OTIO_NS::Item>(next2))
                     {
-                        const double value =
-                            (time - trimmedRangeInParent.value().start_time()).value() /
-                            trimmedRangeInParent.value().duration().value();
-
                         auto b = _item(
                             track->transformed_time(time, nextItem),
                             nextItem);
 
-                        auto metaData = nextTransition->metadata();
-                        metaData["value"] = value;
+                        const auto metaData = getTransitionMetaData(
+                            nextTransition->metadata(),
+                            trimmedRangeInParent.value(),
+                            time.rate());
                         ImageEffectInfo info = getEffectInfo(
                             time,
                             trimmedRangeInParent.value(),
-                            _imageSize);
+                            _imageSize,
+                            nextTransition.value,
+                            _instances);
                         const size_t otherIndex = 1;
                         auto otherAt = _nodeAt([this, track, other = nextItem](const OTIO_NS::RationalTime& t)
                         {
@@ -638,14 +681,18 @@ namespace toucan
                     generatorRef->parameters(),
                     generatorRef->generator_kind(),
                     {},
-                    getEffectInfo(t, item->trimmed_range(), _imageSize));
+                    getEffectInfo(t, item->trimmed_range(), _imageSize, generatorRef, _instances));
             }
         }
         else if (auto gap = OTIO_NS::dynamic_retainer_cast<OTIO_NS::Gap>(item))
         {
             OTIO_NS::AnyDictionary metaData;
             metaData["size"] = vecToAny(_imageSize);
-            out = _host->createNode(metaData, "toucan:Fill");
+            out = _host->createNode(
+                metaData,
+                "toucan:Fill",
+                {},
+                getEffectInfo(time, item->trimmed_range(), _imageSize, gap.value, _instances));
         }
 
         return out;
@@ -687,7 +734,7 @@ namespace toucan
         {
             const ImageNodeAt at = _nodeAt(build, effect.value, 0);
             const auto cacheAt = _cacheAt(effect.value, 0);
-            ImageEffectInfo info = getEffectInfo(time, range, _imageSize);
+            ImageEffectInfo info = getEffectInfo(time, range, _imageSize, effect.value, _instances);
             info.inputsAt = { at };
             info.inputsCache = { cacheAt };
             if (auto imageEffect = _host->createNode(
@@ -702,7 +749,7 @@ namespace toucan
                 // over its own input at that time.
                 build = [this, effect, range, at, cacheAt](const OTIO_NS::RationalTime& t)
                 {
-                    ImageEffectInfo info = getEffectInfo(t, range, _imageSize);
+                    ImageEffectInfo info = getEffectInfo(t, range, _imageSize, effect.value, _instances);
                     info.inputsAt = { at };
                     info.inputsCache = { cacheAt };
                     auto input = at ? at(t) : nullptr;

@@ -43,6 +43,10 @@ namespace toucan
         //! How the value moves between keys: "linear", "smooth" or "step".
         std::string interpolation = "linear";
 
+        //! Whether the plugin lets the parameter animate. If not, it has a
+        //! value at each frame, but no keys.
+        bool animates = true;
+
         //! The time of the instance's render, where paramGetValue() reads.
         double time = 0.0;
     };
@@ -131,9 +135,33 @@ namespace toucan
     //! Release a clip's images when its render is done.
     void clearClipImages(ImageEffectClip&);
 
-    //! Image effect instance.
+    class ImageEffectHost;
+    struct ImageEffectInstance;
+
+    //! Image effect handle.
+    struct ImageEffectHandle
+    {
+        ImageEffectPlugin* plugin = nullptr;
+        ImageEffectInstance* instance = nullptr;
+    };
+
+    //! Image effect instance. One instance renders the frames of the effect
+    //! it belongs to.
     struct ImageEffectInstance
     {
+        ImageEffectInstance(const std::shared_ptr<ImageEffectHost>&, ImageEffectPlugin&);
+        ~ImageEffectInstance();
+
+        //! The host, which stays loaded while its instances exist.
+        std::shared_ptr<ImageEffectHost> host;
+        ImageEffectPlugin* plugin = nullptr;
+        ImageEffectHandle handle;
+        std::string context;
+        bool created = false;
+
+        //! Held while the instance renders a frame.
+        std::mutex mutex;
+
         //! The time the instance renders at, and the first and last times
         //! of its range.
         double time = 0.0;
@@ -145,12 +173,7 @@ namespace toucan
         std::map<std::string, ImageEffectClip> clips;
     };
 
-    //! Image effect handle.
-    struct ImageEffectHandle
-    {
-        ImageEffectPlugin* plugin = nullptr;
-        ImageEffectInstance* instance = nullptr;
-    };
+    class ImageEffectInstanceCache;
 
     //! Where an effect sits in the timeline.
     struct ImageEffectInfo
@@ -173,7 +196,42 @@ namespace toucan
         //! Keep each input's image at a time, for the frames after it to
         //! read without building it again.
         std::vector<std::function<void(const OTIO_NS::RationalTime&, const OIIO::ImageBuf&)> > inputsCache;
+
+        //! What the effect belongs to in the timeline, and where its
+        //! instances are kept, so one instance renders all of its frames.
+        const void* owner = nullptr;
+        std::shared_ptr<ImageEffectInstanceCache> instances;
     };
+
+    //! Image effect instances, by what they belong to.
+    class ImageEffectInstanceCache
+    {
+    public:
+        ImageEffectInstanceCache();
+
+        std::shared_ptr<ImageEffectInstance> get(const void* owner, const ImageEffectPlugin*, size_t inputCount);
+        void add(const void* owner, const ImageEffectPlugin*, size_t inputCount, const std::shared_ptr<ImageEffectInstance>&);
+
+    private:
+        struct Key
+        {
+            const void* owner = nullptr;
+            const ImageEffectPlugin* plugin = nullptr;
+            size_t inputCount = 0;
+
+            bool operator == (const Key&) const;
+        };
+        std::mutex _mutex;
+        std::list<std::pair<Key, std::shared_ptr<ImageEffectInstance> > > _items;
+    };
+
+    //! Create an image effect instance.
+    std::shared_ptr<ImageEffectInstance> createImageEffectInstance(
+        const std::shared_ptr<ImageEffectHost>&,
+        ImageEffectPlugin&,
+        const OTIO_NS::AnyDictionary& metaData,
+        const std::vector<std::shared_ptr<IImageNode> >& inputs,
+        const ImageEffectInfo&);
 
     //! Image effect node.
     class ImageEffectNode : public IImageNode
@@ -181,6 +239,7 @@ namespace toucan
     public:
         ImageEffectNode(
             ImageEffectPlugin&,
+            const std::shared_ptr<ImageEffectInstance>&,
             const OTIO_NS::AnyDictionary& metaData,
             const std::string& name,
             const std::vector<std::shared_ptr<IImageNode> >& = {},
@@ -192,11 +251,8 @@ namespace toucan
 
     private:
         ImageEffectPlugin& _plugin;
-        std::unique_ptr<ImageEffectInstance> _instance;
-        ImageEffectHandle _handle;
+        std::shared_ptr<ImageEffectInstance> _instance;
         OTIO_NS::AnyDictionary _metaData;
         ImageEffectInfo _info;
-        std::string _context;
-        bool _created = false;
     };
 }

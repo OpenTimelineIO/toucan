@@ -15,17 +15,17 @@ ten levels below them:
 `C:\Program Files\Common Files\OFX\Plugins` on Windows.
 * The directories in `OFX_PLUGIN_PATH`.
 
-`toucan-render` prints plugins that fail to load and effects that no plugin
-provides. With `-v` it prints the whole log, including the plugins found.
+Messages from plugins go to the log. `toucan-render` prints errors and
+warnings, such as plugins that fail to load and effects that no plugin
+provides; with `-v` it prints the whole log.
 
 
 ## Effects
 
 * An effect's `effect_name` is the plugin identifier, and its `metadata` gives
 the parameter values by name.
-* A transition's `transition_type` is the plugin identifier. Toucan sets its
-`value` parameter to how far through the transition the frame is, from 0 to
-1.
+* A transition's `transition_type` is the plugin identifier. Toucan animates
+its `value` and `Transition` parameters from 0 to 1 over the transition.
 * A generator reference's `generator_kind` is the plugin identifier, and its
 `parameters` give the values.
 
@@ -71,6 +71,7 @@ always step.
 ## Host
 
 * Renders on the CPU, with no interface.
+* One instance renders all of an effect's frames.
 * Contexts: generator, filter, and transition.
 * Pixel depths: 8-bit, 16-bit, half, and float. Components: RGBA, RGB, and
 alpha. Images are converted to what the plugin asks for in its clip
