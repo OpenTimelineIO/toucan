@@ -188,6 +188,23 @@ namespace toucan
         const int outputStartFrame = atoi(outputSplit.second.c_str());
         const size_t outputNumberPadding = getNumberPadding(outputSplit.second);
 
+        // Print the log to stderr: warnings and errors always, and with -v
+        // everything.
+        auto logSystem = _context->getSystem<ftk::LogSystem>();
+        const bool verbose = _cmdLine.verbose->found();
+        _logObserver = ftk::ListObserver<ftk::LogItem>::create(
+            logSystem->observeLogItems(),
+            [verbose](const std::vector<ftk::LogItem>& items)
+            {
+                for (const auto& item : items)
+                {
+                    if (verbose || item.type != ftk::LogType::Message)
+                    {
+                        std::cerr << ftk::getLabel(item) << std::endl;
+                    }
+                }
+            });
+
         // Open the timeline.
         _timelineWrapper = std::make_shared<TimelineWrapper>(inputPath);
 
@@ -244,6 +261,7 @@ namespace toucan
 
         // Create the image host.
         _host = std::make_shared<ImageEffectHost>(_context, getOpenFXPluginPaths(getExeName()));
+        logSystem->tick();
 
         // Audio codec.
         ffmpeg::AudioCodec audioCodec = ffmpeg::AudioCodec::PCM_S16LE;
@@ -303,6 +321,7 @@ namespace toucan
             {
                 // Execute the graph.
                 const auto buf = node->exec();
+                logSystem->tick();
 
                 // Save the image.
                 if (!_cmdLine.outputRaw)

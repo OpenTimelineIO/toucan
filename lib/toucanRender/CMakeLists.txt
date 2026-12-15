@@ -70,6 +70,11 @@ if(CMAKE_COMPILER_IS_GNUCXX AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9)
     list(APPEND LIBS_PUBLIC stdc++fs)
 endif()
 target_link_libraries(toucanRender PUBLIC ${LIBS_PUBLIC})
+target_compile_definitions(toucanRender PRIVATE
+    toucan_VERSION="${PROJECT_VERSION}"
+    toucan_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+    toucan_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+    toucan_VERSION_PATCH=${PROJECT_VERSION_PATCH})
 set_target_properties(toucanRender PROPERTIES FOLDER lib)
 set_target_properties(toucanRender PROPERTIES PUBLIC_HEADER "${HEADERS}")
 

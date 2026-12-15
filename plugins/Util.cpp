@@ -38,6 +38,10 @@ OIIO::ImageBuf propSetToBuf(OfxPropertySuiteV1* suite, OfxPropertySetHandle hand
     {
         pixelDepth = 2;
     }
+    else if (strcmp(s, kOfxBitDepthHalf) == 0)
+    {
+        pixelDepth = -2;
+    }
     else if (strcmp(s, kOfxBitDepthFloat) == 0)
     {
         pixelDepth = 4;
@@ -54,12 +58,22 @@ OIIO::ImageBuf propSetToBuf(OfxPropertySuiteV1* suite, OfxPropertySetHandle hand
     {
     case 1: format = OIIO::TypeDesc::UINT8; break;
     case 2: format = OIIO::TypeDesc::UINT16; break;
+    case -2: format = OIIO::TypeDesc::HALF; pixelDepth = 2; break;
     case 4: format = OIIO::TypeDesc::FLOAT; break;
     default: break;
     }
+    const int height = bounds.y2 - bounds.y1;
+
+    // OpenFX images run bottom up: with negative row bytes the data is the
+    // bottom row, and the buffer starts at the top.
+    if (rowBytes < 0 && p && height > 0)
+    {
+        p = static_cast<char*>(p) + static_cast<ptrdiff_t>(height - 1) * rowBytes;
+        rowBytes = -rowBytes;
+    }
     OIIO::ImageSpec spec(
         bounds.x2 - bounds.x1,
-        bounds.y2 - bounds.y1,
+        height,
         components,
         format);
 

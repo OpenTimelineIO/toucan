@@ -43,12 +43,6 @@ OfxStatus GeneratorPlugin::_describeInContextAction(OfxImageEffectHandle handle,
         kOfxImageComponentRGB,
         kOfxImageComponentRGBA
     };
-    const std::vector<std::string> pixelDepths =
-    {
-        kOfxBitDepthByte,
-        kOfxBitDepthShort,
-        kOfxBitDepthFloat
-    };
     for (int i = 0; i < components.size(); ++i)
     {
         _propSuite->propSetString(
@@ -56,14 +50,6 @@ OfxStatus GeneratorPlugin::_describeInContextAction(OfxImageEffectHandle handle,
             kOfxImageEffectPropSupportedComponents,
             i,
             components[i].c_str());
-    }
-    for (int i = 0; i < pixelDepths.size(); ++i)
-    {
-        _propSuite->propSetString(
-            outputProps,
-            kOfxImageEffectPropSupportedPixelDepths,
-            i,
-            pixelDepths[i].c_str());
     }
 
     OfxParamSetHandle paramSet;
@@ -455,7 +441,7 @@ OfxStatus NoisePlugin::_render(
     double b = 0.0;
     int mono = 0;
     int seed = 0;
-    _paramSuite->paramGetValue(_param(handle, "type"), &type);
+    _getString(handle, "type", type);
     _paramSuite->paramGetValue(_param(handle, "a"), &a);
     _paramSuite->paramGetValue(_param(handle, "b"), &b);
     _paramSuite->paramGetValue(_param(handle, "mono"), &mono);

@@ -61,6 +61,8 @@ namespace toucan
         static OfxStatus getDimension(OfxPropertySetHandle, const char* property, int* count);
 
     private:
+        OfxStatus _notFound(const char* property) const;
+
         std::map<std::string, std::vector<void*> > _p;
         std::map<std::string, std::vector<std::string> > _s;
         std::map<std::string, std::vector<double> > _d;

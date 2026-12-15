@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <toucanRender/ImageEffect.h>
 #include <toucanRender/ImageNode.h>
 #include <toucanRender/TimelineWrapper.h>
 
@@ -14,6 +15,29 @@
 
 #include <filesystem>
 #include <memory>
+#include <mutex>
+#include <set>
+
+namespace toucan
+{
+    //! An effect's input at a time: what the input belongs to (an effect or
+    //! a transition), which input, and the time.
+    struct EffectInputKey
+    {
+        const void* owner = nullptr;
+        size_t input = 0;
+        int64_t time = 0;
+        double rate = 0.0;
+
+        bool operator == (const EffectInputKey&) const;
+    };
+}
+
+template<>
+struct std::hash<toucan::EffectInputKey>
+{
+    size_t operator () (const toucan::EffectInputKey&) const;
+};
 
 namespace toucan
 {
@@ -44,6 +68,8 @@ namespace toucan
             const OTIO_NS::Item* = nullptr);
 
     private:
+        std::shared_ptr<IImageNode> _stack(const OTIO_NS::RationalTime&);
+
         std::shared_ptr<IImageNode> _track(
             const OTIO_NS::RationalTime&,
             const OTIO_NS::SerializableObject::Retainer<OTIO_NS::Track>&);
@@ -52,6 +78,15 @@ namespace toucan
             const OTIO_NS::RationalTime&,
             const OTIO_NS::SerializableObject::Retainer<OTIO_NS::Item>&);
 
+        std::shared_ptr<IImageNode> _media(
+            const OTIO_NS::RationalTime&,
+            const OTIO_NS::SerializableObject::Retainer<OTIO_NS::Item>&);
+
+        ImageNodeAt _nodeAt(const ImageNodeAt&, const void* owner, size_t input);
+        std::function<void(const OTIO_NS::RationalTime&, const OIIO::ImageBuf&)> _cacheAt(
+            const void* owner,
+            size_t input);
+
         OTIO_NS::RationalTime _timeWarps(
             const OTIO_NS::RationalTime&,
             const OTIO_NS::TimeRange&,
@@ -59,8 +94,10 @@ namespace toucan
 
         std::shared_ptr<IImageNode> _effects(
             const OTIO_NS::RationalTime&,
+            const OTIO_NS::TimeRange&,
             const std::vector<OTIO_NS::SerializableObject::Retainer<OTIO_NS::Effect> >&,
-            const std::shared_ptr<IImageNode>&);
+            const std::shared_ptr<IImageNode>&,
+            const ImageNodeAt&);
 
         std::weak_ptr<ftk::Context> _context;
         std::filesystem::path _path;
@@ -70,6 +107,21 @@ namespace toucan
         int _imageChannels = 0;
         std::string _imageDataType;
         ftk::LRUCache<const OTIO_NS::MediaReference*, std::shared_ptr<IReadNode> > _readCache;
+        std::set<std::string> _missingEffects;
+
+        // Building is locked, for effects that build their inputs at other
+        // times while they render; so is reading the cached media at another
+        // time.
+        std::recursive_mutex _buildMutex;
+        std::shared_ptr<std::mutex> _readMutex = std::make_shared<std::mutex>();
+        bool _fetching = false;
+
+        // Plugin instances, by what they belong to.
+        std::shared_ptr<ImageEffectInstanceCache> _instances;
+
+        // Effects' inputs at other times, for effects that read them.
+        std::mutex _cacheMutex;
+        ftk::LRUCache<EffectInputKey, std::shared_ptr<const OIIO::ImageBuf> > _cache;
 
         // Temporary variables available during execution.
         std::shared_ptr<ImageEffectHost> _host;

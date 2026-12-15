@@ -85,6 +85,18 @@ Multiple effects on clips, tracks, and stacks:
 
 ![Track Effects](images/MultipleEffects.png)
 
+Effect parameters animated with keyframes:
+
+![Keyframes](images/Keyframes.png)
+
+
+## OpenFX
+
+Toucan is an OpenFX host: effects, transitions, and generators in a timeline
+name the plugin that renders them and give its parameters. See
+[docs/OpenFX.md](docs/OpenFX.md) for where plugins are found, parameters,
+keyframes, and what the host supports.
+
 
 ## FFmpeg Encoding
 

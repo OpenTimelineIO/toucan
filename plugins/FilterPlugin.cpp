@@ -45,12 +45,6 @@ OfxStatus FilterPlugin::_describeInContextAction(
         kOfxImageComponentRGB,
         kOfxImageComponentRGBA
     };
-    const std::vector<std::string> pixelDepths =
-    {
-        kOfxBitDepthByte,
-        kOfxBitDepthShort,
-        kOfxBitDepthFloat
-    };
     for (int i = 0; i < components.size(); ++i)
     {
         _propSuite->propSetString(
@@ -63,19 +57,6 @@ OfxStatus FilterPlugin::_describeInContextAction(
             kOfxImageEffectPropSupportedComponents,
             i,
             components[i].c_str());
-    }
-    for (int i = 0; i < pixelDepths.size(); ++i)
-    {
-        _propSuite->propSetString(
-            sourceProps,
-            kOfxImageEffectPropSupportedPixelDepths,
-            i,
-            pixelDepths[i].c_str());
-        _propSuite->propSetString(
-            outputProps,
-            kOfxImageEffectPropSupportedPixelDepths,
-            i,
-            pixelDepths[i].c_str());
     }
     
     return kOfxStatOK;
@@ -245,7 +226,7 @@ OfxStatus ColorMapPlugin::_render(
 {
     // Apply the color map.
     std::string mapName = "plasma";
-    _paramSuite->paramGetValue(_param(handle, "map_name"), &mapName);
+    _getString(handle, "map_name", mapName);
     OIIO::ImageBufAlgo::color_map(
         outputBuf,
         sourceBuf,
@@ -540,7 +521,7 @@ OfxStatus UnsharpMaskPlugin::_render(
     double width = 3.0;
     double contrast = 1.0;
     double threshold = 0.0;
-    _paramSuite->paramGetValue(_param(handle, "kernel"), &kernel);
+    _getString(handle, "kernel", kernel);
     _paramSuite->paramGetValue(_param(handle, "width"), &width);
     _paramSuite->paramGetValue(_param(handle, "contrast"), &contrast);
     _paramSuite->paramGetValue(_param(handle, "threshold"), &threshold);

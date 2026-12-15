@@ -35,6 +35,10 @@ protected:
     //! library and its instances render on more than one thread, so it
     //! holds nothing per instance.
     OfxParamHandle _param(OfxImageEffectHandle, const char* name) const;
+
+    //! Get a string parameter's value. The value is left as it is if the
+    //! host has none.
+    void _getString(OfxImageEffectHandle, const char* name, std::string& value) const;
     virtual OfxStatus _renderAction(
         OfxImageEffectHandle,
         OfxPropertySetHandle inArgs,

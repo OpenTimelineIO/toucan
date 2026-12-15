@@ -35,6 +35,11 @@ namespace toucan
         _inputs = inputs;
     }
 
+    const OTIO_NS::RationalTime& IImageNode::getTime() const
+    {
+        return _time;
+    }
+
     void IImageNode::setTime(const OTIO_NS::RationalTime& value)
     {
         _time = value;

@@ -10,6 +10,7 @@
 #endif // toucan_VIEW
 
 #include <toucanRenderTest/CompTest.h>
+#include <toucanRenderTest/ImageEffectTest.h>
 #include <toucanRenderTest/ImageGraphTest.h>
 #include <toucanRenderTest/PropertySetTest.h>
 #include <toucanRenderTest/ReadTest.h>
@@ -43,6 +44,7 @@ int main(int argc, char** argv)
 
     compTest(path);
     propertySetTest();
+    imageEffectTest();
     readTest(path);
     imageGraphTest(context, host, path);
 
