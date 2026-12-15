@@ -129,8 +129,7 @@ namespace toucan
         std::shared_ptr<ftk::Image> image;
         if (_currentNode->get())
         {
-            const OTIO_NS::TimeRange& timeRange = _playbackModel->getTimeRange();
-            _currentNode->get()->setTime(_currentTime - timeRange.start_time());
+            // The graph gives each node its own time.
             _imageBuf = _currentNode->get()->exec();
 
             const auto& spec = _imageBuf.spec();
