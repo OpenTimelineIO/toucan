@@ -1044,6 +1044,21 @@ namespace toucan
             return out;
         }
 
+        // A plugin that reads other frames: keep its inputs at this frame,
+        // for the frames after it.
+        int temporal = 0;
+        _plugin.propSet.getInt(kOfxImageEffectPropTemporalClipAccess, 0, &temporal);
+        if (temporal)
+        {
+            for (size_t i = 0; i < inputs.size() && i < _info.inputsCache.size(); ++i)
+            {
+                if (_info.inputsCache[i])
+                {
+                    _info.inputsCache[i](_time, inputs[i].second);
+                }
+            }
+        }
+
         // Clip preferences. The defaults keep each image as it is where the
         // plugin takes it, and the output like the first input.
         const auto supportedDepths = getStrings(_plugin.propSet, kOfxImageEffectPropSupportedPixelDepths);
@@ -1191,16 +1206,24 @@ namespace toucan
                 if (i < _info.inputsAt.size() && _info.inputsAt[i])
                 {
                     const ImageNodeAt at = _info.inputsAt[i];
+                    const auto cacheAt = i < _info.inputsCache.size() ?
+                        _info.inputsCache[i] :
+                        std::function<void(const OTIO_NS::RationalTime&, const OIIO::ImageBuf&)>();
                     const std::string depth = format.depth;
                     const std::string components = format.components;
-                    clip->second.fetch = [at, depth, components, rate](double time)
+                    clip->second.fetch = [at, cacheAt, depth, components, rate](double time)
                     {
                         OIIO::ImageBuf out;
-                        if (auto node = at(OTIO_NS::RationalTime(time, rate)))
+                        const OTIO_NS::RationalTime t(time, rate);
+                        if (auto node = at(t))
                         {
                             out = node->exec();
                             if (out.spec().width > 0 && out.spec().height > 0)
                             {
+                                if (cacheAt)
+                                {
+                                    cacheAt(t, out);
+                                }
                                 out = convertImage(out, depth, components);
                             }
                         }

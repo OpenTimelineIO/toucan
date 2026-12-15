@@ -19,6 +19,27 @@
 
 namespace toucan
 {
+    //! An effect's input at a time: what the input belongs to (an effect or
+    //! a transition), which input, and the time.
+    struct EffectInputKey
+    {
+        const void* owner = nullptr;
+        size_t input = 0;
+        int64_t time = 0;
+        double rate = 0.0;
+
+        bool operator == (const EffectInputKey&) const;
+    };
+}
+
+template<>
+struct std::hash<toucan::EffectInputKey>
+{
+    size_t operator () (const toucan::EffectInputKey&) const;
+};
+
+namespace toucan
+{
     //! Create image graphs from a timeline.
     class ImageGraph : public std::enable_shared_from_this<ImageGraph>
     {
@@ -60,7 +81,10 @@ namespace toucan
             const OTIO_NS::RationalTime&,
             const OTIO_NS::SerializableObject::Retainer<OTIO_NS::Item>&);
 
-        ImageNodeAt _nodeAt(const ImageNodeAt&);
+        ImageNodeAt _nodeAt(const ImageNodeAt&, const void* owner, size_t input);
+        std::function<void(const OTIO_NS::RationalTime&, const OIIO::ImageBuf&)> _cacheAt(
+            const void* owner,
+            size_t input);
 
         OTIO_NS::RationalTime _timeWarps(
             const OTIO_NS::RationalTime&,
@@ -90,6 +114,10 @@ namespace toucan
         std::recursive_mutex _buildMutex;
         std::shared_ptr<std::mutex> _readMutex = std::make_shared<std::mutex>();
         bool _fetching = false;
+
+        // Effects' inputs at other times, for effects that read them.
+        std::mutex _cacheMutex;
+        ftk::LRUCache<EffectInputKey, std::shared_ptr<const OIIO::ImageBuf> > _cache;
 
         // Temporary variables available during execution.
         std::shared_ptr<ImageEffectHost> _host;

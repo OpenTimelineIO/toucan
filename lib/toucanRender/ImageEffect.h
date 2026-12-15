@@ -162,6 +162,10 @@ namespace toucan
         //! frames other than the one it renders. The time is in the effect's
         //! frames.
         std::vector<ImageNodeAt> inputsAt;
+
+        //! Keep each input's image at a time, for the frames after it to
+        //! read without building it again.
+        std::vector<std::function<void(const OTIO_NS::RationalTime&, const OIIO::ImageBuf&)> > inputsCache;
     };
 
     //! Image effect node.

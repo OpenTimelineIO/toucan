@@ -55,6 +55,34 @@ namespace toucan
             std::shared_ptr<std::mutex> _mutex;
         };
 
+        EffectInputKey getKey(const void* owner, size_t input, const OTIO_NS::RationalTime& time)
+        {
+            EffectInputKey out;
+            out.owner = owner;
+            out.input = input;
+            out.time = std::llround(time.value() * 1000000.0);
+            out.rate = time.rate();
+            return out;
+        }
+
+        // An image from the cache.
+        class CachedNode : public IImageNode
+        {
+        public:
+            CachedNode(const std::shared_ptr<const OIIO::ImageBuf>& buf) :
+                IImageNode("Cached"),
+                _buf(buf)
+            {}
+
+            OIIO::ImageBuf exec() override
+            {
+                return *_buf;
+            }
+
+        private:
+            std::shared_ptr<const OIIO::ImageBuf> _buf;
+        };
+
         ImageEffectInfo getEffectInfo(
             const OTIO_NS::RationalTime& time,
             const OTIO_NS::TimeRange& range,
@@ -81,6 +109,11 @@ namespace toucan
         }
     }
 
+    bool EffectInputKey::operator == (const EffectInputKey& other) const
+    {
+        return owner == other.owner && input == other.input && time == other.time && rate == other.rate;
+    }
+
     ImageGraph::ImageGraph(
         const std::shared_ptr<ftk::Context>& context,
         const std::filesystem::path& path,
@@ -91,6 +124,7 @@ namespace toucan
         _timeRange(timelineWrapper->getTimeRange())
     {
         _readCache.setMax(20);
+        _cache.setMax(512 * 1024 * 1024);
 
         // Get the image information from the first video clip.
         for (auto clip : getVideoClips(_timelineWrapper->getTimeline()))
@@ -205,11 +239,11 @@ namespace toucan
             stack->trimmed_range(),
             stackEffects,
             node,
-            _nodeAt([this](const OTIO_NS::RationalTime& t)
+            [this](const OTIO_NS::RationalTime& t)
             {
                 auto stack = _timelineWrapper->getTimeline()->tracks();
                 return _stack(_timeWarps(t, stack->available_range(), stack->effects()));
-            }));
+            });
 
         // Clean up.
         _host.reset();
@@ -251,7 +285,7 @@ namespace toucan
                     auto trackNode = trackAt(t);
 
                     // Add the track effects.
-                    trackNode = _effects(t, track->trimmed_range(), trackEffects, trackNode, _nodeAt(trackAt));
+                    trackNode = _effects(t, track->trimmed_range(), trackEffects, trackNode, trackAt);
 
                     // Composite this track over the previous track.
                     std::vector<std::shared_ptr<IImageNode> > nodes;
@@ -341,14 +375,16 @@ namespace toucan
                             time,
                             trimmedRangeInParent.value(),
                             _imageSize);
+                        const size_t otherIndex = 0;
                         auto otherAt = _nodeAt([this, track, other = prevItem](const OTIO_NS::RationalTime& t)
                         {
                             return _item(track->transformed_time(t, other), other);
-                        });
+                        }, prevTransition.value, otherIndex);
                         auto itemAt = _nodeAt([this, track, item](const OTIO_NS::RationalTime& t)
                         {
                             return _item(track->transformed_time(t, item), item);
-                        });
+                        }, prevTransition.value, 1 - otherIndex);
+                        info.inputsCache = { _cacheAt(prevTransition.value, 0), _cacheAt(prevTransition.value, 1) };
                         info.inputsAt = { otherAt, itemAt };
                         auto node = _host->createNode(
                             metaData,
@@ -388,14 +424,16 @@ namespace toucan
                             time,
                             trimmedRangeInParent.value(),
                             _imageSize);
+                        const size_t otherIndex = 1;
                         auto otherAt = _nodeAt([this, track, other = nextItem](const OTIO_NS::RationalTime& t)
                         {
                             return _item(track->transformed_time(t, other), other);
-                        });
+                        }, nextTransition.value, otherIndex);
                         auto itemAt = _nodeAt([this, track, item](const OTIO_NS::RationalTime& t)
                         {
                             return _item(track->transformed_time(t, item), item);
-                        });
+                        }, nextTransition.value, 1 - otherIndex);
+                        info.inputsCache = { _cacheAt(nextTransition.value, 0), _cacheAt(nextTransition.value, 1) };
                         info.inputsAt = { itemAt, otherAt };
                         auto node = _host->createNode(
                             metaData,
@@ -431,10 +469,10 @@ namespace toucan
             item->trimmed_range(),
             item->effects(),
             out,
-            _nodeAt([this, item](const OTIO_NS::RationalTime& t)
+            [this, item](const OTIO_NS::RationalTime& t)
             {
                 return _media(t, item);
-            }));
+            });
 
         if (item == _itemNode)
         {
@@ -444,17 +482,27 @@ namespace toucan
         return out;
     }
 
-    ImageNodeAt ImageGraph::_nodeAt(const ImageNodeAt& build)
+    ImageNodeAt ImageGraph::_nodeAt(const ImageNodeAt& build, const void* owner, size_t input)
     {
         // Built later, while the frame's graph renders: the graph may be
-        // gone by then, and the host has to be put back.
+        // gone by then, and the host has to be put back. An image already
+        // in the cache is not built again; the effect that reads it keeps
+        // it there.
         std::weak_ptr<ImageGraph> weak = weak_from_this();
         auto host = _host;
-        return [weak, host, build](const OTIO_NS::RationalTime& t) -> std::shared_ptr<IImageNode>
+        return [weak, host, build, owner, input](const OTIO_NS::RationalTime& t) -> std::shared_ptr<IImageNode>
         {
             std::shared_ptr<IImageNode> out;
             if (auto graph = weak.lock())
             {
+                {
+                    std::lock_guard<std::mutex> lock(graph->_cacheMutex);
+                    std::shared_ptr<const OIIO::ImageBuf> buf;
+                    if (graph->_cache.get(getKey(owner, input, t), buf))
+                    {
+                        return std::make_shared<CachedNode>(buf);
+                    }
+                }
                 std::lock_guard<std::recursive_mutex> lock(graph->_buildMutex);
                 const auto prevHost = graph->_host;
                 const auto prevItemNode = graph->_itemNode;
@@ -473,6 +521,28 @@ namespace toucan
                 graph->_fetching = prevFetching;
             }
             return out;
+        };
+    }
+
+    std::function<void(const OTIO_NS::RationalTime&, const OIIO::ImageBuf&)> ImageGraph::_cacheAt(
+        const void* owner,
+        size_t input)
+    {
+        std::weak_ptr<ImageGraph> weak = weak_from_this();
+        return [weak, owner, input](const OTIO_NS::RationalTime& t, const OIIO::ImageBuf& buf)
+        {
+            if (auto graph = weak.lock())
+            {
+                const auto& spec = buf.spec();
+                if (spec.width > 0 && spec.height > 0)
+                {
+                    std::lock_guard<std::mutex> lock(graph->_cacheMutex);
+                    graph->_cache.add(
+                        getKey(owner, input, t),
+                        std::make_shared<const OIIO::ImageBuf>(buf),
+                        std::max(static_cast<size_t>(1), static_cast<size_t>(spec.image_bytes())));
+                }
+            }
         };
     }
 
@@ -612,11 +682,14 @@ namespace toucan
         const ImageNodeAt& inputAt)
     {
         std::shared_ptr<IImageNode> out = input;
-        ImageNodeAt at = inputAt;
+        ImageNodeAt build = inputAt;
         for (const auto& effect : effects)
         {
+            const ImageNodeAt at = _nodeAt(build, effect.value, 0);
+            const auto cacheAt = _cacheAt(effect.value, 0);
             ImageEffectInfo info = getEffectInfo(time, range, _imageSize);
             info.inputsAt = { at };
+            info.inputsCache = { cacheAt };
             if (auto imageEffect = _host->createNode(
                 effect->metadata(),
                 effect->effect_name(),
@@ -627,10 +700,11 @@ namespace toucan
 
                 // The next effect's input at another time is this effect,
                 // over its own input at that time.
-                at = _nodeAt([this, effect, range, at](const OTIO_NS::RationalTime& t)
+                build = [this, effect, range, at, cacheAt](const OTIO_NS::RationalTime& t)
                 {
                     ImageEffectInfo info = getEffectInfo(t, range, _imageSize);
                     info.inputsAt = { at };
+                    info.inputsCache = { cacheAt };
                     auto input = at ? at(t) : nullptr;
                     auto node = _host->createNode(
                         effect->metadata(),
@@ -638,7 +712,7 @@ namespace toucan
                         { input },
                         info);
                     return node ? node : input;
-                });
+                };
             }
             else if (!dynamic_cast<OTIO_NS::TimeEffect*>(effect.value) &&
                 _missingEffects.insert(effect->effect_name()).second)
@@ -655,4 +729,13 @@ namespace toucan
         }
         return out;
     }
+}
+
+size_t std::hash<toucan::EffectInputKey>::operator () (const toucan::EffectInputKey& key) const
+{
+    size_t out = std::hash<const void*>()(key.owner);
+    out ^= std::hash<size_t>()(key.input) + 0x9e3779b9 + (out << 6) + (out >> 2);
+    out ^= std::hash<int64_t>()(key.time) + 0x9e3779b9 + (out << 6) + (out >> 2);
+    out ^= std::hash<double>()(key.rate) + 0x9e3779b9 + (out << 6) + (out >> 2);
+    return out;
 }
