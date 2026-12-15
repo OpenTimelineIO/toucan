@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <thread>
 
 namespace toucan
 {
@@ -1463,11 +1464,61 @@ namespace toucan
                 &_instance->handle,
                 (OfxPropertySetHandle)&sequenceArgs,
                 nullptr);
-            const OfxStatus renderStatus = _plugin.ofxPlugin->mainEntry(
-                kOfxImageEffectActionRender,
-                &_instance->handle,
-                (OfxPropertySetHandle)&args,
-                nullptr);
+            // A plugin that is fully thread safe and leaves the threading to
+            // the host renders in strips, one for each thread.
+            int hostFrameThreading = 1;
+            _plugin.propSet.getInt(kOfxImageEffectPluginPropHostFrameThreading, 0, &hostFrameThreading);
+            const int height = renderWindow.y2 - renderWindow.y1;
+            int strips = 1;
+            if (kOfxImageEffectRenderFullySafe == safety && hostFrameThreading)
+            {
+                const int minHeight = 16;
+                strips = std::max(1, std::min(
+                    static_cast<int>(std::max(1U, std::thread::hardware_concurrency())),
+                    height / minHeight));
+            }
+            OfxStatus renderStatus = kOfxStatOK;
+            if (strips <= 1)
+            {
+                renderStatus = _plugin.ofxPlugin->mainEntry(
+                    kOfxImageEffectActionRender,
+                    &_instance->handle,
+                    (OfxPropertySetHandle)&args,
+                    nullptr);
+            }
+            else
+            {
+                std::vector<PropertySet> stripArgs(strips, args);
+                std::vector<OfxStatus> statuses(strips, kOfxStatOK);
+                std::vector<std::thread> threads;
+                for (int i = 0; i < strips; ++i)
+                {
+                    OfxRectI window = renderWindow;
+                    window.y1 = renderWindow.y1 + height * i / strips;
+                    window.y2 = renderWindow.y1 + height * (i + 1) / strips;
+                    stripArgs[i].setIntN(kOfxImageEffectPropRenderWindow, 4, &window.x1);
+                    threads.emplace_back([this, &stripArgs, &statuses, i]
+                    {
+                        statuses[i] = _plugin.ofxPlugin->mainEntry(
+                            kOfxImageEffectActionRender,
+                            &_instance->handle,
+                            (OfxPropertySetHandle)&stripArgs[i],
+                            nullptr);
+                    });
+                }
+                for (auto& thread : threads)
+                {
+                    thread.join();
+                }
+                for (const auto status : statuses)
+                {
+                    if (status != kOfxStatOK)
+                    {
+                        renderStatus = status;
+                        break;
+                    }
+                }
+            }
             _plugin.ofxPlugin->mainEntry(
                 kOfxImageEffectActionEndSequenceRender,
                 &_instance->handle,

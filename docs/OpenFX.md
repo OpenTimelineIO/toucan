@@ -72,6 +72,8 @@ always step.
 
 * Renders on the CPU, with no interface.
 * One instance renders all of an effect's frames.
+* A plugin whose render is fully thread safe, and that leaves frame threading
+to the host, renders each frame in strips, one for each thread.
 * Contexts: generator, filter, and transition.
 * Pixel depths: 8-bit, 16-bit, half, and float. Components: RGBA, RGB, and
 alpha. Images are converted to what the plugin asks for in its clip
