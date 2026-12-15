@@ -106,8 +106,9 @@ namespace toucan
                 *value = v[index];
                 return kOfxStatOK;
             }
+            return kOfxStatErrBadIndex;
         }
-        return kOfxStatFailed;
+        return _notFound(property);
     }
 
     OfxStatus PropertySet::getString(const char* property, int index, char** value) const
@@ -127,8 +128,9 @@ namespace toucan
                 *value = const_cast<char*>(v[index].c_str());
                 return kOfxStatOK;
             }
+            return kOfxStatErrBadIndex;
         }
-        return kOfxStatFailed;
+        return _notFound(property);
     }
 
     OfxStatus PropertySet::getDouble(const char* property, int index, double* value) const
@@ -142,8 +144,9 @@ namespace toucan
                 *value = v[index];
                 return kOfxStatOK;
             }
+            return kOfxStatErrBadIndex;
         }
-        return kOfxStatFailed;
+        return _notFound(property);
     }
 
     OfxStatus PropertySet::getInt(const char* property, int index, int* value) const
@@ -157,8 +160,9 @@ namespace toucan
                 *value = v[index];
                 return kOfxStatOK;
             }
+            return kOfxStatErrBadIndex;
         }
-        return kOfxStatFailed;
+        return _notFound(property);
     }
 
     OfxStatus PropertySet::getPointerN(const char* property, int count, void** value) const
@@ -175,8 +179,9 @@ namespace toucan
                 }
                 return kOfxStatOK;
             }
+            return kOfxStatErrBadIndex;
         }
-        return kOfxStatFailed;
+        return _notFound(property);
     }
 
     OfxStatus PropertySet::getStringN(const char* property, int count, char** value) const
@@ -193,8 +198,9 @@ namespace toucan
                 }
                 return kOfxStatOK;
             }
+            return kOfxStatErrBadIndex;
         }
-        return kOfxStatFailed;
+        return _notFound(property);
     }
 
     OfxStatus PropertySet::getDoubleN(const char* property, int count, double* value) const
@@ -211,8 +217,9 @@ namespace toucan
                 }
                 return kOfxStatOK;
             }
+            return kOfxStatErrBadIndex;
         }
-        return kOfxStatFailed;
+        return _notFound(property);
     }
 
     OfxStatus PropertySet::getIntN(const char* property, int count, int* value) const
@@ -229,13 +236,14 @@ namespace toucan
                 }
                 return kOfxStatOK;
             }
+            return kOfxStatErrBadIndex;
         }
-        return kOfxStatFailed;
+        return _notFound(property);
     }
 
     OfxStatus PropertySet::reset(const char* property)
     {
-        OfxStatus out = kOfxStatFailed;
+        OfxStatus out = kOfxStatErrUnknown;
         auto p = _p.find(property);
         if (p != _p.end())
         {
@@ -265,7 +273,7 @@ namespace toucan
 
     OfxStatus PropertySet::getDimension(const char* property, int* count) const
     {
-        OfxStatus out = kOfxStatFailed;
+        OfxStatus out = kOfxStatErrUnknown;
         auto p = _p.find(property);
         if (p != _p.end())
         {
@@ -291,6 +299,14 @@ namespace toucan
             out = kOfxStatOK;
         }
         return out;
+    }
+
+    OfxStatus PropertySet::_notFound(const char* property) const
+    {
+        // A property stored with another type is the wrong type, not missing.
+        return _p.count(property) || _s.count(property) || _d.count(property) || _i.count(property) ?
+            kOfxStatErrValue :
+            kOfxStatErrUnknown;
     }
 
     std::vector<std::string> PropertySet::getPointerProperties() const
@@ -426,6 +442,7 @@ namespace toucan
     PropertySet bufToPropSet(const OIIO::ImageBuf& buf)
     {
         PropertySet out;
+        out.setString(kOfxPropType, 0, kOfxTypeImage);
 
         const auto& spec = buf.spec();
         OfxRectI bounds;
@@ -434,15 +451,23 @@ namespace toucan
         bounds.y1 = 0;
         bounds.y2 = spec.height;
         out.setIntN(kOfxImagePropBounds, 4, &bounds.x1);
+        out.setIntN(kOfxImagePropRegionOfDefinition, 4, &bounds.x1);
 
+        // The graph's images are not premultiplied: the comp premultiplies
+        // what it is given.
         std::string components;
+        std::string premult = kOfxImageOpaque;
         switch (spec.nchannels)
         {
         case 1: components = kOfxImageComponentAlpha; break;
         case 3: components = kOfxImageComponentRGB; break;
-        case 4: components = kOfxImageComponentRGBA; break;
+        case 4:
+            components = kOfxImageComponentRGBA;
+            premult = kOfxImageUnPreMultiplied;
+            break;
         }
         out.setString(kOfxImageEffectPropComponents, 0, components.c_str());
+        out.setString(kOfxImageEffectPropPreMultiplication, 0, premult.c_str());
 
         std::string pixelDepth;
         if (OIIO::TypeDesc::UINT8 == spec.format)
@@ -453,14 +478,31 @@ namespace toucan
         {
             pixelDepth = kOfxBitDepthShort;
         }
+        else if (OIIO::TypeDesc::HALF == spec.format)
+        {
+            pixelDepth = kOfxBitDepthHalf;
+        }
         else if (OIIO::TypeDesc::FLOAT == spec.format)
         {
             pixelDepth = kOfxBitDepthFloat;
         }
-
         out.setString(kOfxImageEffectPropPixelDepth, 0, pixelDepth.c_str());
-        out.setInt(kOfxImagePropRowBytes, 0, spec.scanline_bytes());
-        out.setPointer(kOfxImagePropData, 0, (void*)buf.localpixels());
+
+        const double renderScale[] = { 1.0, 1.0 };
+        out.setDoubleN(kOfxImageEffectPropRenderScale, 2, renderScale);
+        out.setDouble(kOfxImagePropPixelAspectRatio, 0, 1.0);
+        out.setString(kOfxImagePropField, 0, kOfxImageFieldNone);
+
+        // OpenFX images run bottom up, and the buffer runs top down: the
+        // data is the bottom row, and the row bytes step up the buffer.
+        const int rowBytes = static_cast<int>(spec.scanline_bytes());
+        char* pixels = (char*)buf.localpixels();
+        if (pixels && spec.height > 0)
+        {
+            pixels += static_cast<ptrdiff_t>(spec.height - 1) * rowBytes;
+        }
+        out.setInt(kOfxImagePropRowBytes, 0, -rowBytes);
+        out.setPointer(kOfxImagePropData, 0, pixels);
 
         return out;
     }
