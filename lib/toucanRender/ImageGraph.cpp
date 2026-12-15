@@ -170,8 +170,10 @@ namespace toucan
         // Apply time warps.
         auto stack = _timelineWrapper->getTimeline()->tracks();
         const auto& stackEffects = stack->effects();
-        OTIO_NS::RationalTime t = time - _timeRange.start_time();
-        t = _timeWarps(t, stack->available_range(), stackEffects);
+        // Effects render at the time of what they belong to, before its time
+        // warps: their keyframes follow the edit, not the retimed media.
+        const OTIO_NS::RationalTime stackTime = time - _timeRange.start_time();
+        OTIO_NS::RationalTime t = _timeWarps(stackTime, stack->available_range(), stackEffects);
 
         // Loop over the tracks.
         for (const auto& i : stack->children())
@@ -192,7 +194,7 @@ namespace toucan
                     auto trackNode = _track(t2, track);
 
                     // Add the track effects.
-                    trackNode = _effects(t2, track->trimmed_range(), trackEffects, trackNode);
+                    trackNode = _effects(t, track->trimmed_range(), trackEffects, trackNode);
 
                     // Composite this track over the previous track.
                     std::vector<std::shared_ptr<IImageNode> > nodes;
@@ -212,7 +214,7 @@ namespace toucan
         }
 
         // Add the stack effects.
-        node = _effects(t, stack->trimmed_range(), stackEffects, node);
+        node = _effects(stackTime, stack->trimmed_range(), stackEffects, node);
 
         // Clean up.
         _host.reset();
@@ -447,7 +449,7 @@ namespace toucan
         }
 
         // Add the effects.
-        out = _effects(t, item->trimmed_range(), effects, out);
+        out = _effects(time, item->trimmed_range(), effects, out);
 
         if (item == _itemNode)
         {
