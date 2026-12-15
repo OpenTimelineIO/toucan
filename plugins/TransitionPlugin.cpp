@@ -47,12 +47,6 @@ OfxStatus TransitionPlugin::_describeInContextAction(OfxImageEffectHandle handle
         kOfxImageComponentRGB,
         kOfxImageComponentRGBA
     };
-    const std::vector<std::string> pixelDepths =
-    {
-        kOfxBitDepthByte,
-        kOfxBitDepthShort,
-        kOfxBitDepthFloat
-    };
     for (int i = 0; i < components.size(); ++i)
     {
         _propSuite->propSetString(
@@ -70,24 +64,6 @@ OfxStatus TransitionPlugin::_describeInContextAction(OfxImageEffectHandle handle
             kOfxImageEffectPropSupportedComponents,
             i,
             components[i].c_str());
-    }
-    for (int i = 0; i < pixelDepths.size(); ++i)
-    {
-        _propSuite->propSetString(
-            sourceFromProps,
-            kOfxImageEffectPropSupportedPixelDepths,
-            i,
-            pixelDepths[i].c_str());
-        _propSuite->propSetString(
-            sourceToProps,
-            kOfxImageEffectPropSupportedPixelDepths,
-            i,
-            pixelDepths[i].c_str());
-        _propSuite->propSetString(
-            outputProps,
-            kOfxImageEffectPropSupportedPixelDepths,
-            i,
-            pixelDepths[i].c_str());
     }
 
     OfxParamSetHandle paramSet;

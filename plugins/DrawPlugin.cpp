@@ -45,12 +45,6 @@ OfxStatus DrawPlugin::_describeInContextAction(OfxImageEffectHandle handle, OfxP
         kOfxImageComponentRGB,
         kOfxImageComponentRGBA
     };
-    const std::vector<std::string> pixelDepths =
-    {
-        kOfxBitDepthByte,
-        kOfxBitDepthShort,
-        kOfxBitDepthFloat
-    };
     for (int i = 0; i < components.size(); ++i)
     {
         _propSuite->propSetString(
@@ -63,19 +57,6 @@ OfxStatus DrawPlugin::_describeInContextAction(OfxImageEffectHandle handle, OfxP
             kOfxImageEffectPropSupportedComponents,
             i,
             components[i].c_str());
-    }
-    for (int i = 0; i < pixelDepths.size(); ++i)
-    {
-        _propSuite->propSetString(
-            sourceProps,
-            kOfxImageEffectPropSupportedPixelDepths,
-            i,
-            pixelDepths[i].c_str());
-        _propSuite->propSetString(
-            outputProps,
-            kOfxImageEffectPropSupportedPixelDepths,
-            i,
-            pixelDepths[i].c_str());
     }
 
     return kOfxStatOK;
@@ -385,9 +366,9 @@ OfxStatus TextPlugin::_render(
     std::string fontName;
     double color[4] = { 0.0, 0.0, 0.0, 0.0 };
     _paramSuite->paramGetValue(_param(handle, "pos"), &pos[0], &pos[1]);
-    _paramSuite->paramGetValue(_param(handle, "text"), &text);
+    _getString(handle, "text", text);
     _paramSuite->paramGetValue(_param(handle, "font_size"), &fontSize);
-    _paramSuite->paramGetValue(_param(handle, "font_name"), &fontName);
+    _getString(handle, "font_name", fontName);
     _paramSuite->paramGetValue(_param(handle, "color"), &color[0], &color[1], &color[2], &color[3]);
 
     OIIO::ImageBufAlgo::copy(outputBuf, sourceBuf);

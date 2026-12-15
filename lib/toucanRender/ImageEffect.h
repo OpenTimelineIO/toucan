@@ -8,23 +8,18 @@
 #include <toucanRender/PropertySet.h>
 
 #include <OpenFX/ofxImageEffect.h>
+#include <OpenFX/ofxGPURender.h>
 
 #include <opentimelineio/anyDictionary.h>
+#include <opentime/timeRange.h>
+
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <mutex>
 
 namespace toucan
 {
-    //! Image effect plugin.
-    struct ImageEffectPlugin
-    {
-        std::shared_ptr<Plugin> plugin;
-        OfxPlugin* ofxPlugin = nullptr;
-        PropertySet propSet;
-        std::vector<std::string> contexts;
-        std::map<std::string, PropertySet> clipPropSets;
-        std::map<std::string, std::string> paramTypes;
-        std::map<std::string, PropertySet> paramDefs;
-    };
-
     //! Image effect parameter: the declared OpenFX type, and the value as
     //! the default or the OTIO metadata gave it. The host converts between
     //! the two when the plugin asks, so JSON that says 1 where the plugin
@@ -33,13 +28,51 @@ namespace toucan
     {
         std::string type;
         std::any value;
+        PropertySet props;
+
+        //! A parametric parameter's curves: control points, key and value,
+        //! in key order.
+        std::vector<std::vector<std::pair<double, double> > > curves;
+    };
+
+    //! Image effect plugin.
+    struct ImageEffectPlugin
+    {
+        std::shared_ptr<Plugin> plugin;
+        OfxPlugin* ofxPlugin = nullptr;
+        std::filesystem::path path;
+        PropertySet propSet;
+        std::vector<std::string> contexts;
+        std::map<std::string, PropertySet> clipPropSets;
+        std::map<std::string, std::string> paramTypes;
+        std::map<std::string, ImageEffectParam> paramDefs;
+
+        //! Held while an instance renders, for a plugin whose render is not
+        //! thread safe.
+        std::shared_ptr<std::mutex> renderMutex = std::make_shared<std::mutex>();
+    };
+
+    //! Image effect clip: its properties, and its image while the instance
+    //! renders.
+    struct ImageEffectClip
+    {
+        PropertySet props;
+        PropertySet image;
+        bool hasImage = false;
     };
 
     //! Image effect instance.
     struct ImageEffectInstance
     {
+        //! The time the instance renders at, and the first and last times
+        //! of its range.
+        double time = 0.0;
+        double firstTime = 0.0;
+        double lastTime = 0.0;
+
+        PropertySet propSet;
         std::map<std::string, ImageEffectParam> params;
-        std::map<std::string, PropertySet> images;
+        std::map<std::string, ImageEffectClip> clips;
     };
 
     //! Image effect handle.
@@ -47,6 +80,20 @@ namespace toucan
     {
         ImageEffectPlugin* plugin = nullptr;
         ImageEffectInstance* instance = nullptr;
+    };
+
+    //! Where an effect sits in the timeline.
+    struct ImageEffectInfo
+    {
+        //! The time the effect renders at.
+        OTIO_NS::RationalTime time;
+
+        //! The range of the item, track or transition the effect belongs
+        //! to, in the same time as the render time.
+        OTIO_NS::TimeRange range;
+
+        //! The timeline's image size.
+        IMATH_NAMESPACE::V2i projectSize = IMATH_NAMESPACE::V2i(0, 0);
     };
 
     //! Image effect node.
@@ -57,7 +104,8 @@ namespace toucan
             ImageEffectPlugin&,
             const OTIO_NS::AnyDictionary& metaData,
             const std::string& name,
-            const std::vector<std::shared_ptr<IImageNode> >& = {});
+            const std::vector<std::shared_ptr<IImageNode> >& = {},
+            const ImageEffectInfo& = ImageEffectInfo());
 
         virtual ~ImageEffectNode();
 
@@ -68,5 +116,7 @@ namespace toucan
         std::unique_ptr<ImageEffectInstance> _instance;
         ImageEffectHandle _handle;
         OTIO_NS::AnyDictionary _metaData;
+        ImageEffectInfo _info;
+        std::string _context;
     };
 }

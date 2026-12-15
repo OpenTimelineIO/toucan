@@ -43,12 +43,6 @@ OfxStatus ColorPlugin::_describeInContextAction(OfxImageEffectHandle handle, Ofx
         kOfxImageComponentRGB,
         kOfxImageComponentRGBA
     };
-    const std::vector<std::string> pixelDepths =
-    {
-        kOfxBitDepthByte,
-        kOfxBitDepthShort,
-        kOfxBitDepthFloat
-    };
     for (int i = 0; i < components.size(); ++i)
     {
         _propSuite->propSetString(
@@ -61,19 +55,6 @@ OfxStatus ColorPlugin::_describeInContextAction(OfxImageEffectHandle handle, Ofx
             kOfxImageEffectPropSupportedComponents,
             i,
             components[i].c_str());
-    }
-    for (int i = 0; i < pixelDepths.size(); ++i)
-    {
-        _propSuite->propSetString(
-            sourceProps,
-            kOfxImageEffectPropSupportedPixelDepths,
-            i,
-            pixelDepths[i].c_str());
-        _propSuite->propSetString(
-            outputProps,
-            kOfxImageEffectPropSupportedPixelDepths,
-            i,
-            pixelDepths[i].c_str());
     }
 
     return kOfxStatOK;
@@ -194,12 +175,12 @@ OfxStatus ColorConvertPlugin::_render(
     std::string contextKey;
     std::string contextValue;
     std::string colorConfigValue;
-    _paramSuite->paramGetValue(_param(handle, "fromspace"), &fromSpace);
-    _paramSuite->paramGetValue(_param(handle, "tospace"), &toSpace);
+    _getString(handle, "fromspace", fromSpace);
+    _getString(handle, "tospace", toSpace);
     _paramSuite->paramGetValue(_param(handle, "premult"), &premult);
-    _paramSuite->paramGetValue(_param(handle, "context_key"), &contextKey);
-    _paramSuite->paramGetValue(_param(handle, "context_value"), &contextValue);
-    _paramSuite->paramGetValue(_param(handle, "color_config"), &colorConfigValue);
+    _getString(handle, "context_key", contextKey);
+    _getString(handle, "context_value", contextValue);
+    _getString(handle, "color_config", colorConfigValue);
 
     const std::string colorConfigPath(colorConfigValue);
     std::shared_ptr<OIIO::ColorConfig> colorConfig;

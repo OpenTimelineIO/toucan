@@ -90,6 +90,25 @@ OfxStatus Plugin::_describeAction(OfxImageEffectHandle descriptor)
         kOfxImageEffectPluginPropGrouping,
         0,
         _group.c_str());
+
+    // OIIO handles any depth, and clips of differing depths.
+    const char* pixelDepths[] =
+    {
+        kOfxBitDepthByte,
+        kOfxBitDepthShort,
+        kOfxBitDepthHalf,
+        kOfxBitDepthFloat
+    };
+    _propSuite->propSetStringN(
+        effectProps,
+        kOfxImageEffectPropSupportedPixelDepths,
+        4,
+        pixelDepths);
+    _propSuite->propSetInt(
+        effectProps,
+        kOfxImageEffectPropSupportsMultipleClipDepths,
+        0,
+        1);
     return kOfxStatOK;
 }
 
@@ -110,6 +129,15 @@ OfxParamHandle Plugin::_param(OfxImageEffectHandle handle, const char* name) con
     OfxParamHandle out = nullptr;
     _paramSuite->paramGetHandle(paramSet, name, &out, nullptr);
     return out;
+}
+
+void Plugin::_getString(OfxImageEffectHandle handle, const char* name, std::string& value) const
+{
+    char* s = nullptr;
+    if (kOfxStatOK == _paramSuite->paramGetValue(_param(handle, name), &s) && s)
+    {
+        value = s;
+    }
 }
 
 OfxStatus Plugin::_destroyInstance(OfxImageEffectHandle)
