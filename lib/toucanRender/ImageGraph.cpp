@@ -25,6 +25,36 @@ namespace toucan
     {
         const std::string logPrefix = "toucan::ImageGraph";
 
+        // A cached media read at another time: its own time is put back, so
+        // the frame's graph still reads at the frame's time.
+        class TimeNode : public IImageNode
+        {
+        public:
+            TimeNode(
+                const std::shared_ptr<IImageNode>& input,
+                const OTIO_NS::RationalTime& time,
+                const std::shared_ptr<std::mutex>& mutex) :
+                IImageNode("Time", { input }),
+                _mutex(mutex)
+            {
+                _time = time;
+            }
+
+            OIIO::ImageBuf exec() override
+            {
+                std::lock_guard<std::mutex> lock(*_mutex);
+                const auto& input = _inputs[0];
+                const OTIO_NS::RationalTime time = input->getTime();
+                input->setTime(_time);
+                OIIO::ImageBuf out = input->exec();
+                input->setTime(time);
+                return out;
+            }
+
+        private:
+            std::shared_ptr<std::mutex> _mutex;
+        };
+
         ImageEffectInfo getEffectInfo(
             const OTIO_NS::RationalTime& time,
             const OTIO_NS::TimeRange& range,
@@ -158,43 +188,70 @@ namespace toucan
         const OTIO_NS::RationalTime& time,
         const OTIO_NS::Item* itemNode)
     {
+        std::lock_guard<std::recursive_mutex> lock(_buildMutex);
         _host = host;
         _itemNode = itemNode;
 
+        // Effects render at the time of what they belong to, before its time
+        // warps: their keyframes follow the edit, not the retimed media.
+        auto stack = _timelineWrapper->getTimeline()->tracks();
+        const auto& stackEffects = stack->effects();
+        const OTIO_NS::RationalTime stackTime = time - _timeRange.start_time();
+        auto node = _stack(_timeWarps(stackTime, stack->available_range(), stackEffects));
+
+        // Add the stack effects.
+        node = _effects(
+            stackTime,
+            stack->trimmed_range(),
+            stackEffects,
+            node,
+            _nodeAt([this](const OTIO_NS::RationalTime& t)
+            {
+                auto stack = _timelineWrapper->getTimeline()->tracks();
+                return _stack(_timeWarps(t, stack->available_range(), stack->effects()));
+            }));
+
+        // Clean up.
+        _host.reset();
+        _itemNode = nullptr;
+        if (_outNode)
+        {
+            node = _outNode;
+        }
+        _outNode.reset();
+
+        return node;
+    }
+
+    std::shared_ptr<IImageNode> ImageGraph::_stack(const OTIO_NS::RationalTime& t)
+    {
         // Set the background color.
         OTIO_NS::AnyDictionary metaData;
         metaData["size"] = vecToAny(_imageSize);
         metaData["color"] = vecToAny(IMATH_NAMESPACE::V4f(0.F, 0.F, 0.F, 1.F));
-        auto node = host->createNode(metaData, "toucan:Fill");
-
-        // Apply time warps.
-        auto stack = _timelineWrapper->getTimeline()->tracks();
-        const auto& stackEffects = stack->effects();
-        // Effects render at the time of what they belong to, before its time
-        // warps: their keyframes follow the edit, not the retimed media.
-        const OTIO_NS::RationalTime stackTime = time - _timeRange.start_time();
-        OTIO_NS::RationalTime t = _timeWarps(stackTime, stack->available_range(), stackEffects);
+        auto node = _host->createNode(metaData, "toucan:Fill");
 
         // Loop over the tracks.
+        auto stack = _timelineWrapper->getTimeline()->tracks();
         for (const auto& i : stack->children())
         {
             if (auto track = OTIO_NS::dynamic_retainer_cast<OTIO_NS::Track>(i))
             {
                 if (track->kind() == OTIO_NS::Track::Kind::video && !track->find_clips().empty())
                 {
-                    // Apply time warps.
+                    // Process this track, after its time warps.
                     const auto& trackEffects = track->effects();
-                    OTIO_NS::RationalTime t2 = t;
-                    if (!trackEffects.empty())
+                    auto trackAt = [this, track](const OTIO_NS::RationalTime& t)
                     {
-                        t2 = _timeWarps(t2, track->available_range(), trackEffects);
-                    }
-
-                    // Process this track.
-                    auto trackNode = _track(t2, track);
+                        const auto& trackEffects = track->effects();
+                        return _track(
+                            trackEffects.empty() ? t : _timeWarps(t, track->available_range(), trackEffects),
+                            track);
+                    };
+                    auto trackNode = trackAt(t);
 
                     // Add the track effects.
-                    trackNode = _effects(t, track->trimmed_range(), trackEffects, trackNode);
+                    trackNode = _effects(t, track->trimmed_range(), trackEffects, trackNode, _nodeAt(trackAt));
 
                     // Composite this track over the previous track.
                     std::vector<std::shared_ptr<IImageNode> > nodes;
@@ -212,19 +269,6 @@ namespace toucan
                 }
             }
         }
-
-        // Add the stack effects.
-        node = _effects(stackTime, stack->trimmed_range(), stackEffects, node);
-
-        // Clean up.
-        _host.reset();
-        _itemNode = nullptr;
-        if (_outNode)
-        {
-            node = _outNode;
-        }
-        _outNode.reset();
-
         return node;
     }
 
@@ -293,10 +337,19 @@ namespace toucan
 
                         auto metaData = prevTransition->metadata();
                         metaData["value"] = value;
-                        const ImageEffectInfo info = getEffectInfo(
+                        ImageEffectInfo info = getEffectInfo(
                             time,
                             trimmedRangeInParent.value(),
                             _imageSize);
+                        auto otherAt = _nodeAt([this, track, other = prevItem](const OTIO_NS::RationalTime& t)
+                        {
+                            return _item(track->transformed_time(t, other), other);
+                        });
+                        auto itemAt = _nodeAt([this, track, item](const OTIO_NS::RationalTime& t)
+                        {
+                            return _item(track->transformed_time(t, item), item);
+                        });
+                        info.inputsAt = { otherAt, itemAt };
                         auto node = _host->createNode(
                             metaData,
                             prevTransition->transition_type(),
@@ -331,10 +384,19 @@ namespace toucan
 
                         auto metaData = nextTransition->metadata();
                         metaData["value"] = value;
-                        const ImageEffectInfo info = getEffectInfo(
+                        ImageEffectInfo info = getEffectInfo(
                             time,
                             trimmedRangeInParent.value(),
                             _imageSize);
+                        auto otherAt = _nodeAt([this, track, other = nextItem](const OTIO_NS::RationalTime& t)
+                        {
+                            return _item(track->transformed_time(t, other), other);
+                        });
+                        auto itemAt = _nodeAt([this, track, item](const OTIO_NS::RationalTime& t)
+                        {
+                            return _item(track->transformed_time(t, item), item);
+                        });
+                        info.inputsAt = { itemAt, otherAt };
                         auto node = _host->createNode(
                             metaData,
                             nextTransition->transition_type(),
@@ -361,7 +423,77 @@ namespace toucan
         const OTIO_NS::RationalTime& time,
         const OTIO_NS::SerializableObject::Retainer<OTIO_NS::Item>& item)
     {
+        auto out = _media(time, item);
+
+        // Add the effects.
+        out = _effects(
+            time,
+            item->trimmed_range(),
+            item->effects(),
+            out,
+            _nodeAt([this, item](const OTIO_NS::RationalTime& t)
+            {
+                return _media(t, item);
+            }));
+
+        if (item == _itemNode)
+        {
+            _outNode = out;
+        }
+
+        return out;
+    }
+
+    ImageNodeAt ImageGraph::_nodeAt(const ImageNodeAt& build)
+    {
+        // Built later, while the frame's graph renders: the graph may be
+        // gone by then, and the host has to be put back.
+        std::weak_ptr<ImageGraph> weak = weak_from_this();
+        auto host = _host;
+        return [weak, host, build](const OTIO_NS::RationalTime& t) -> std::shared_ptr<IImageNode>
+        {
+            std::shared_ptr<IImageNode> out;
+            if (auto graph = weak.lock())
+            {
+                std::lock_guard<std::recursive_mutex> lock(graph->_buildMutex);
+                const auto prevHost = graph->_host;
+                const auto prevItemNode = graph->_itemNode;
+                const bool prevFetching = graph->_fetching;
+                graph->_host = host;
+                graph->_itemNode = nullptr;
+                graph->_fetching = true;
+                try
+                {
+                    out = build(t);
+                }
+                catch (const std::exception&)
+                {}
+                graph->_host = prevHost;
+                graph->_itemNode = prevItemNode;
+                graph->_fetching = prevFetching;
+            }
+            return out;
+        };
+    }
+
+    std::shared_ptr<IImageNode> ImageGraph::_media(
+        const OTIO_NS::RationalTime& time,
+        const OTIO_NS::SerializableObject::Retainer<OTIO_NS::Item>& item)
+    {
         std::shared_ptr<IImageNode> out;
+
+        // A cached read is set to the time, unless an effect is building
+        // its input at another time while the frame's graph renders.
+        auto readAt = [this](const std::shared_ptr<IReadNode>& read, const OTIO_NS::RationalTime& t)
+            -> std::shared_ptr<IImageNode>
+        {
+            if (_fetching)
+            {
+                return std::make_shared<TimeNode>(read, t, _readMutex);
+            }
+            read->setTime(t);
+            return read;
+        };
 
         OTIO_NS::RationalTime t = time;
 
@@ -402,9 +534,8 @@ namespace toucan
                         t -= clip->available_range().start_time();
                     }
 
-                    read->setTime(t);
+                    out = readAt(read, t);
                 }
-                out = read;
             }
             else if (auto sequenceRef = dynamic_cast<OTIO_NS::ImageSequenceReference*>(mediaRef))
             {
@@ -428,9 +559,8 @@ namespace toucan
                 }
                 if (read)
                 {
-                    read->setTime(t);
+                    out = readAt(read, t);
                 }
-                out = read;
             }
             else if (auto generatorRef = dynamic_cast<OTIO_NS::GeneratorReference*>(mediaRef))
             {
@@ -446,14 +576,6 @@ namespace toucan
             OTIO_NS::AnyDictionary metaData;
             metaData["size"] = vecToAny(_imageSize);
             out = _host->createNode(metaData, "toucan:Fill");
-        }
-
-        // Add the effects.
-        out = _effects(time, item->trimmed_range(), effects, out);
-
-        if (item == _itemNode)
-        {
-            _outNode = out;
         }
 
         return out;
@@ -486,18 +608,37 @@ namespace toucan
         const OTIO_NS::RationalTime& time,
         const OTIO_NS::TimeRange& range,
         const std::vector<OTIO_NS::SerializableObject::Retainer<OTIO_NS::Effect> >& effects,
-        const std::shared_ptr<IImageNode>& input)
+        const std::shared_ptr<IImageNode>& input,
+        const ImageNodeAt& inputAt)
     {
         std::shared_ptr<IImageNode> out = input;
+        ImageNodeAt at = inputAt;
         for (const auto& effect : effects)
         {
+            ImageEffectInfo info = getEffectInfo(time, range, _imageSize);
+            info.inputsAt = { at };
             if (auto imageEffect = _host->createNode(
                 effect->metadata(),
                 effect->effect_name(),
                 { out },
-                getEffectInfo(time, range, _imageSize)))
+                info))
             {
                 out = imageEffect;
+
+                // The next effect's input at another time is this effect,
+                // over its own input at that time.
+                at = _nodeAt([this, effect, range, at](const OTIO_NS::RationalTime& t)
+                {
+                    ImageEffectInfo info = getEffectInfo(t, range, _imageSize);
+                    info.inputsAt = { at };
+                    auto input = at ? at(t) : nullptr;
+                    auto node = _host->createNode(
+                        effect->metadata(),
+                        effect->effect_name(),
+                        { input },
+                        info);
+                    return node ? node : input;
+                });
             }
             else if (!dynamic_cast<OTIO_NS::TimeEffect*>(effect.value) &&
                 _missingEffects.insert(effect->effect_name()).second)

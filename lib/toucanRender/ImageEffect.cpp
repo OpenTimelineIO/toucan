@@ -541,6 +541,115 @@ namespace toucan
         return out;
     }
 
+    namespace
+    {
+        // Which clip an image at another time belongs to, for its release.
+        std::mutex fetchedMutex;
+        std::map<const PropertySet*, ImageEffectClip*> fetchedClips;
+    }
+
+    OfxStatus getClipImage(ImageEffectClip& clip, double time, PropertySet** out)
+    {
+        *out = nullptr;
+        if (!clip.hasImage)
+            return kOfxStatFailed;
+        if (std::fabs(time - clip.time) < 1e-6)
+        {
+            *out = &clip.image;
+            return kOfxStatOK;
+        }
+        if (!clip.fetch)
+            return kOfxStatFailed;
+        {
+            std::lock_guard<std::mutex> lock(*clip.mutex);
+            for (auto& i : clip.fetched)
+            {
+                if (std::fabs(i.time - time) < 1e-6)
+                {
+                    ++i.refs;
+                    *out = &i.props;
+                    return kOfxStatOK;
+                }
+            }
+        }
+
+        // Built and rendered without the lock: plugins may fetch from
+        // several threads, and the input may fetch in turn.
+        OIIO::ImageBuf buf = clip.fetch(time);
+        if (buf.spec().width <= 0 || buf.spec().height <= 0)
+            return kOfxStatFailed;
+
+        std::lock_guard<std::mutex> lock(*clip.mutex);
+        for (auto& i : clip.fetched)
+        {
+            if (std::fabs(i.time - time) < 1e-6)
+            {
+                ++i.refs;
+                *out = &i.props;
+                return kOfxStatOK;
+            }
+        }
+        clip.fetched.push_back({ time, buf, PropertySet(), 1 });
+        auto& fetched = clip.fetched.back();
+        fetched.props = bufToPropSet(fetched.buf);
+        {
+            std::lock_guard<std::mutex> lock(fetchedMutex);
+            fetchedClips[&fetched.props] = &clip;
+        }
+        *out = &fetched.props;
+        return kOfxStatOK;
+    }
+
+    OfxStatus releaseClipImage(const PropertySet* image)
+    {
+        if (!image)
+            return kOfxStatErrBadHandle;
+        ImageEffectClip* clip = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(fetchedMutex);
+            const auto i = fetchedClips.find(image);
+            if (i == fetchedClips.end())
+            {
+                // The image being rendered, which lasts the render.
+                return kOfxStatOK;
+            }
+            clip = i->second;
+        }
+        std::lock_guard<std::mutex> lock(*clip->mutex);
+        for (auto i = clip->fetched.begin(); i != clip->fetched.end(); ++i)
+        {
+            if (&i->props == image)
+            {
+                if (--i->refs <= 0)
+                {
+                    {
+                        std::lock_guard<std::mutex> lock(fetchedMutex);
+                        fetchedClips.erase(&i->props);
+                    }
+                    clip->fetched.erase(i);
+                }
+                break;
+            }
+        }
+        return kOfxStatOK;
+    }
+
+    void clearClipImages(ImageEffectClip& clip)
+    {
+        std::lock_guard<std::mutex> lock(*clip.mutex);
+        {
+            std::lock_guard<std::mutex> lock(fetchedMutex);
+            for (const auto& i : clip.fetched)
+            {
+                fetchedClips.erase(&i.props);
+            }
+        }
+        clip.fetched.clear();
+        clip.fetch = nullptr;
+        clip.image = PropertySet();
+        clip.hasImage = false;
+    }
+
     ImageEffectNode::ImageEffectNode(
         ImageEffectPlugin& plugin,
         const OTIO_NS::AnyDictionary& metaData,
@@ -1068,18 +1177,42 @@ namespace toucan
             }
             out = OIIO::ImageBuf(spec);
         }
-        for (const auto& input : mapped)
+        const double rate = _info.time.rate() > 0.0 ? _info.time.rate() : 24.0;
+        for (size_t i = 0; i < mapped.size(); ++i)
         {
-            const auto clip = _instance->clips.find(input.first);
+            const auto clip = _instance->clips.find(mapped[i].first);
             if (clip != _instance->clips.end())
             {
-                const auto& format = formats[input.first];
-                setClipImage(clip->second, input.second, format.unmappedDepth, format.unmappedComponents);
+                const auto& format = formats[mapped[i].first];
+                setClipImage(clip->second, mapped[i].second, format.unmappedDepth, format.unmappedComponents);
+                clip->second.time = _time.value();
+
+                // The input at another time, converted the same way.
+                if (i < _info.inputsAt.size() && _info.inputsAt[i])
+                {
+                    const ImageNodeAt at = _info.inputsAt[i];
+                    const std::string depth = format.depth;
+                    const std::string components = format.components;
+                    clip->second.fetch = [at, depth, components, rate](double time)
+                    {
+                        OIIO::ImageBuf out;
+                        if (auto node = at(OTIO_NS::RationalTime(time, rate)))
+                        {
+                            out = node->exec();
+                            if (out.spec().width > 0 && out.spec().height > 0)
+                            {
+                                out = convertImage(out, depth, components);
+                            }
+                        }
+                        return out;
+                    };
+                }
             }
         }
         {
             const auto& format = formats[kOfxImageEffectOutputClipName];
             setClipImage(outputClip->second, out, format.depth, format.components);
+            outputClip->second.time = _time.value();
             outputClip->second.image.setString(kOfxImageEffectPropPreMultiplication, 0, outputPremult.c_str());
             outputClip->second.props.setString(kOfxImageEffectPropPreMultiplication, 0, outputPremult.c_str());
         }
@@ -1224,8 +1357,7 @@ namespace toucan
         // The images are only valid while the plugin renders.
         for (auto& clip : _instance->clips)
         {
-            clip.second.image = PropertySet();
-            clip.second.hasImage = false;
+            clearClipImages(clip.second);
         }
 
         return out;

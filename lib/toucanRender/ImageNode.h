@@ -7,6 +7,7 @@
 
 #include <OpenImageIO/imagebuf.h>
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -36,6 +37,9 @@ namespace toucan
         //! Set the inputs.
         void setInputs(const std::vector<std::shared_ptr<IImageNode> >&);
 
+        //! Get the time.
+        const OTIO_NS::RationalTime& getTime() const;
+
         //! Set the time.
         void setTime(const OTIO_NS::RationalTime&);
 
@@ -55,4 +59,7 @@ namespace toucan
         std::vector<std::shared_ptr<IImageNode> > _inputs;
         OTIO_NS::RationalTime _time;
     };
+
+    //! Build a node at a time.
+    typedef std::function<std::shared_ptr<IImageNode>(const OTIO_NS::RationalTime&)> ImageNodeAt;
 }

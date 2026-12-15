@@ -14,6 +14,8 @@
 #include <opentime/timeRange.h>
 
 #include <filesystem>
+#include <functional>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -94,7 +96,33 @@ namespace toucan
         PropertySet props;
         PropertySet image;
         bool hasImage = false;
+
+        //! The time of the image being rendered, and how to get the clip's
+        //! image at another time, converted the same way.
+        double time = 0.0;
+        std::function<OIIO::ImageBuf(double)> fetch;
+
+        //! Images at other times, until the plugin releases them.
+        struct Fetched
+        {
+            double time = 0.0;
+            OIIO::ImageBuf buf;
+            PropertySet props;
+            int refs = 0;
+        };
+        std::list<Fetched> fetched;
+        std::shared_ptr<std::mutex> mutex = std::make_shared<std::mutex>();
     };
+
+    //! Get a clip's image at a time: the one being rendered, or one built at
+    //! another time.
+    OfxStatus getClipImage(ImageEffectClip&, double time, PropertySet**);
+
+    //! Release an image from getClipImage().
+    OfxStatus releaseClipImage(const PropertySet*);
+
+    //! Release a clip's images when its render is done.
+    void clearClipImages(ImageEffectClip&);
 
     //! Image effect instance.
     struct ImageEffectInstance
@@ -129,6 +157,11 @@ namespace toucan
 
         //! The timeline's image size.
         IMATH_NAMESPACE::V2i projectSize = IMATH_NAMESPACE::V2i(0, 0);
+
+        //! Build each input at another time, for a plugin that asks for
+        //! frames other than the one it renders. The time is in the effect's
+        //! frames.
+        std::vector<ImageNodeAt> inputsAt;
     };
 
     //! Image effect node.

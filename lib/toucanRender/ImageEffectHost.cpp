@@ -52,7 +52,8 @@ namespace toucan
         }
 
         // What the host offers: a CPU-only, background host with no
-        // interface, no tiles and no temporal access. Parameters animate
+        // interface and no tiles. Effects can read their inputs at other
+        // times. Parameters animate
         // from keyframes in the OTIO metadata; strings, choices and booleans
         // step.
         void setHostProperties(PropertySet& props)
@@ -69,7 +70,7 @@ namespace toucan
             props.setInt(kOfxImageEffectPropSupportsOverlays, 0, 0);
             props.setInt(kOfxImageEffectPropSupportsMultiResolution, 0, 0);
             props.setInt(kOfxImageEffectPropSupportsTiles, 0, 0);
-            props.setInt(kOfxImageEffectPropTemporalClipAccess, 0, 0);
+            props.setInt(kOfxImageEffectPropTemporalClipAccess, 0, 1);
             setStrings(props, kOfxImageEffectPropSupportedComponents, {
                 kOfxImageComponentRGBA,
                 kOfxImageComponentRGB,
@@ -1036,24 +1037,20 @@ namespace toucan
         return kOfxStatOK;
     }
 
-    OfxStatus ImageEffectHost::_clipGetImage(OfxImageClipHandle handle, OfxTime, const OfxRectD*, OfxPropertySetHandle* propHandle)
+    OfxStatus ImageEffectHost::_clipGetImage(OfxImageClipHandle handle, OfxTime time, const OfxRectD*, OfxPropertySetHandle* propHandle)
     {
-        // A clip has one image, the one being rendered, whatever the time.
         ImageEffectClip* clip = (ImageEffectClip*)handle;
         if (!clip || !propHandle)
             return kOfxStatErrBadHandle;
-        if (!clip->hasImage)
-        {
-            *propHandle = nullptr;
-            return kOfxStatFailed;
-        }
-        *propHandle = (OfxPropertySetHandle)&clip->image;
-        return kOfxStatOK;
+        PropertySet* image = nullptr;
+        const OfxStatus out = getClipImage(*clip, time, &image);
+        *propHandle = (OfxPropertySetHandle)image;
+        return out;
     }
 
     OfxStatus ImageEffectHost::_clipReleaseImage(OfxPropertySetHandle handle)
     {
-        return handle ? kOfxStatOK : kOfxStatErrBadHandle;
+        return releaseClipImage((const PropertySet*)handle);
     }
 
     OfxStatus ImageEffectHost::_clipGetRegionOfDefinition(OfxImageClipHandle handle, OfxTime, OfxRectD* bounds)
