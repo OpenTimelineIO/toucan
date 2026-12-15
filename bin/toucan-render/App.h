@@ -10,6 +10,8 @@
 
 #include <ftk/Core/CmdLine.h>
 #include <ftk/Core/IApp.h>
+#include <ftk/Core/LogSystem.h>
+#include <ftk/Core/ObservableList.h>
 
 #include <OpenImageIO/imagebuf.h>
 
@@ -71,6 +73,7 @@ namespace toucan
         std::shared_ptr<ImageGraph> _graph;
         std::shared_ptr<AudioGraph> _audioGraph;
         std::shared_ptr<ImageEffectHost> _host;
+        std::shared_ptr<ftk::ListObserver<ftk::LogItem> > _logObserver;
 
         AVFrame* _avFrame = nullptr;
         AVFrame* _avFrame2 = nullptr;
