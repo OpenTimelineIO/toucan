@@ -14,6 +14,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <set>
 
 namespace toucan
 {
@@ -59,6 +60,7 @@ namespace toucan
 
         std::shared_ptr<IImageNode> _effects(
             const OTIO_NS::RationalTime&,
+            const OTIO_NS::TimeRange&,
             const std::vector<OTIO_NS::SerializableObject::Retainer<OTIO_NS::Effect> >&,
             const std::shared_ptr<IImageNode>&);
 
@@ -70,6 +72,7 @@ namespace toucan
         int _imageChannels = 0;
         std::string _imageDataType;
         ftk::LRUCache<const OTIO_NS::MediaReference*, std::shared_ptr<IReadNode> > _readCache;
+        std::set<std::string> _missingEffects;
 
         // Temporary variables available during execution.
         std::shared_ptr<ImageEffectHost> _host;

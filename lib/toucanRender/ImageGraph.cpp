@@ -25,6 +25,18 @@ namespace toucan
     {
         const std::string logPrefix = "toucan::ImageGraph";
 
+        ImageEffectInfo getEffectInfo(
+            const OTIO_NS::RationalTime& time,
+            const OTIO_NS::TimeRange& range,
+            const IMATH_NAMESPACE::V2i& projectSize)
+        {
+            ImageEffectInfo out;
+            out.time = time;
+            out.range = range;
+            out.projectSize = projectSize;
+            return out;
+        }
+
         std::string toImageDataType(const OIIO::TypeDesc& value)
         {
             std::string out = "Unknown";
@@ -180,7 +192,7 @@ namespace toucan
                     auto trackNode = _track(t2, track);
 
                     // Add the track effects.
-                    trackNode = _effects(t2, trackEffects, trackNode);
+                    trackNode = _effects(t2, track->trimmed_range(), trackEffects, trackNode);
 
                     // Composite this track over the previous track.
                     std::vector<std::shared_ptr<IImageNode> > nodes;
@@ -200,7 +212,7 @@ namespace toucan
         }
 
         // Add the stack effects.
-        node = _effects(t, stackEffects, node);
+        node = _effects(t, stack->trimmed_range(), stackEffects, node);
 
         // Clean up.
         _host.reset();
@@ -279,16 +291,22 @@ namespace toucan
 
                         auto metaData = prevTransition->metadata();
                         metaData["value"] = value;
+                        const ImageEffectInfo info = getEffectInfo(
+                            time,
+                            trimmedRangeInParent.value(),
+                            _imageSize);
                         auto node = _host->createNode(
                             metaData,
                             prevTransition->transition_type(),
-                            { a, out });
+                            { a, out },
+                            info);
                         if (!node)
                         {
                             node = _host->createNode(
                                 metaData,
                                 "toucan:Dissolve",
-                                { a, out });
+                                { a, out },
+                                info);
                         }
                         out = node;
                     }
@@ -311,16 +329,22 @@ namespace toucan
 
                         auto metaData = nextTransition->metadata();
                         metaData["value"] = value;
+                        const ImageEffectInfo info = getEffectInfo(
+                            time,
+                            trimmedRangeInParent.value(),
+                            _imageSize);
                         auto node = _host->createNode(
                             metaData,
                             nextTransition->transition_type(),
-                            { out, b });
+                            { out, b },
+                            info);
                         if (!node)
                         {
                             node = _host->createNode(
                                 metaData,
                                 "toucan:Dissolve",
-                                { out, b });
+                                { out, b },
+                                info);
                         }
                         out = node;
                     }
@@ -410,7 +434,9 @@ namespace toucan
             {
                 out = _host->createNode(
                     generatorRef->parameters(),
-                    generatorRef->generator_kind());
+                    generatorRef->generator_kind(),
+                    {},
+                    getEffectInfo(t, item->trimmed_range(), _imageSize));
             }
         }
         else if (auto gap = OTIO_NS::dynamic_retainer_cast<OTIO_NS::Gap>(item))
@@ -421,7 +447,7 @@ namespace toucan
         }
 
         // Add the effects.
-        out = _effects(t, effects, out);
+        out = _effects(t, item->trimmed_range(), effects, out);
 
         if (item == _itemNode)
         {
@@ -456,6 +482,7 @@ namespace toucan
 
     std::shared_ptr<IImageNode> ImageGraph::_effects(
         const OTIO_NS::RationalTime& time,
+        const OTIO_NS::TimeRange& range,
         const std::vector<OTIO_NS::SerializableObject::Retainer<OTIO_NS::Effect> >& effects,
         const std::shared_ptr<IImageNode>& input)
     {
@@ -465,9 +492,22 @@ namespace toucan
             if (auto imageEffect = _host->createNode(
                 effect->metadata(),
                 effect->effect_name(),
-                { out }))
+                { out },
+                getEffectInfo(time, range, _imageSize)))
             {
                 out = imageEffect;
+            }
+            else if (!dynamic_cast<OTIO_NS::TimeEffect*>(effect.value) &&
+                _missingEffects.insert(effect->effect_name()).second)
+            {
+                // Once per effect: the graph is built for every frame.
+                if (auto context = _context.lock())
+                {
+                    context->getSystem<ftk::LogSystem>()->print(
+                        logPrefix,
+                        "No plugin for the effect \"" + effect->effect_name() + "\", which is skipped",
+                        ftk::LogType::Warning);
+                }
             }
         }
         return out;
