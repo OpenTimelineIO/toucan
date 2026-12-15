@@ -85,6 +85,40 @@ Multiple effects on clips, tracks, and stacks:
 
 ![Track Effects](images/MultipleEffects.png)
 
+Effect parameters animated with keyframes:
+
+![Keyframes](images/Keyframes.png)
+
+
+## Keyframes
+
+OTIO has no keyframes yet, so toucan reads them from its own metadata on an
+effect. Each parameter keeps a plain value, which other applications see as a
+constant:
+```
+"metadata": {
+    "radius": 0.0,
+    "toucan": {
+        "keyframes": {
+            "radius": {
+                "interpolation": "smooth",
+                "keys": [[0, 0.0], [4, 20.0], [8, 0.0]]
+            }
+        }
+    }
+}
+```
+
+* `keys`: `[time, value]` pairs. A value is a number, a list of numbers, or a
+string, the same as a plain value.
+* Times are in the frames of what the effect belongs to: for an effect on a
+clip, the time of its source range. Time warps on the clip do not move the
+keys.
+* `interpolation`: `linear` (the default), `smooth` (a monotone cubic, which
+does not overshoot the keys), or `step`. Strings, choices, and booleans always
+step.
+* Before the first key and after the last, the value holds.
+
 
 ## FFmpeg Encoding
 

@@ -33,7 +33,42 @@ namespace toucan
         //! A parametric parameter's curves: control points, key and value,
         //! in key order.
         std::vector<std::vector<std::pair<double, double> > > curves;
+
+        //! Keyframes, in time order: the time in the effect's frames, and the
+        //! value as the metadata gives it. With none the value is constant.
+        std::vector<std::pair<double, std::any> > keys;
+
+        //! How the value moves between keys: "linear", "smooth" or "step".
+        std::string interpolation = "linear";
+
+        //! The time of the instance's render, where paramGetValue() reads.
+        double time = 0.0;
     };
+
+    //! Get a number, or a list of numbers, however the metadata stored it.
+    bool anyToDouble(const std::any&, double&);
+    std::vector<double> anyToDoubles(const std::any&);
+
+    //! Evaluate a monotone cubic through points in key order: it does not
+    //! overshoot them, and it holds the end values outside them. With no
+    //! points it is the identity.
+    double evaluateMonotoneCubic(const std::vector<std::pair<double, double> >&, double x);
+
+    //! Get whether a parameter steps from key to key rather than moving.
+    bool isParamStepped(const ImageEffectParam&);
+
+    //! Get a parameter's value at a time, from the key at or before it. This
+    //! is the stored value, for parameters that step.
+    const std::any& getParamStepValue(const ImageEffectParam&, double time);
+
+    //! Get a parameter's numbers at a time.
+    std::vector<double> getParamDoubles(const ImageEffectParam&, double time);
+
+    //! Get the derivative of a parameter's numbers at a time.
+    std::vector<double> getParamDerivative(const ImageEffectParam&, double time);
+
+    //! Get the integral of a parameter's numbers over a time range.
+    std::vector<double> getParamIntegral(const ImageEffectParam&, double time1, double time2);
 
     //! Image effect plugin.
     struct ImageEffectPlugin

@@ -289,6 +289,258 @@ namespace toucan
         }
     }
 
+    bool anyToDouble(const std::any& a, double& out)
+    {
+        if (a.type() == typeid(double)) out = std::any_cast<double>(a);
+        else if (a.type() == typeid(float)) out = std::any_cast<float>(a);
+        else if (a.type() == typeid(int64_t)) out = static_cast<double>(std::any_cast<int64_t>(a));
+        else if (a.type() == typeid(int)) out = std::any_cast<int>(a);
+        else if (a.type() == typeid(bool)) out = std::any_cast<bool>(a) ? 1.0 : 0.0;
+        else return false;
+        return true;
+    }
+
+    std::vector<double> anyToDoubles(const std::any& a)
+    {
+        std::vector<double> out;
+        double d = 0.0;
+        if (anyToDouble(a, d))
+        {
+            out.push_back(d);
+        }
+        else if (a.type() == typeid(OTIO_NS::AnyVector))
+        {
+            for (const auto& i : std::any_cast<const OTIO_NS::AnyVector&>(a))
+            {
+                out.push_back(anyToDouble(i, d) ? d : 0.0);
+            }
+        }
+        return out;
+    }
+
+    double evaluateMonotoneCubic(const std::vector<std::pair<double, double> >& points, double x)
+    {
+        const size_t n = points.size();
+        if (0 == n)
+            return x;
+        if (1 == n || x <= points.front().first)
+            return points.front().second;
+        if (x >= points.back().first)
+            return points.back().second;
+
+        // Secants, then tangents (Fritsch and Carlson).
+        std::vector<double> h(n - 1);
+        std::vector<double> delta(n - 1);
+        for (size_t i = 0; i < n - 1; ++i)
+        {
+            h[i] = points[i + 1].first - points[i].first;
+            delta[i] = h[i] > 0.0 ? (points[i + 1].second - points[i].second) / h[i] : 0.0;
+        }
+        std::vector<double> m(n);
+        m[0] = delta[0];
+        m[n - 1] = delta[n - 2];
+        for (size_t i = 1; i < n - 1; ++i)
+        {
+            m[i] = delta[i - 1] * delta[i] <= 0.0 ? 0.0 : (delta[i - 1] + delta[i]) / 2.0;
+        }
+        for (size_t i = 0; i < n - 1; ++i)
+        {
+            if (0.0 == delta[i])
+            {
+                m[i] = 0.0;
+                m[i + 1] = 0.0;
+                continue;
+            }
+            const double a = m[i] / delta[i];
+            const double b = m[i + 1] / delta[i];
+            const double r = a * a + b * b;
+            if (r > 9.0)
+            {
+                const double t = 3.0 / std::sqrt(r);
+                m[i] = t * a * delta[i];
+                m[i + 1] = t * b * delta[i];
+            }
+        }
+
+        size_t i = 0;
+        while (i < n - 2 && x > points[i + 1].first)
+        {
+            ++i;
+        }
+        if (h[i] <= 0.0)
+            return points[i].second;
+        const double t = (x - points[i].first) / h[i];
+        const double t2 = t * t;
+        const double t3 = t2 * t;
+        return
+            (2.0 * t3 - 3.0 * t2 + 1.0) * points[i].second +
+            (t3 - 2.0 * t2 + t) * h[i] * m[i] +
+            (-2.0 * t3 + 3.0 * t2) * points[i + 1].second +
+            (t3 - t2) * h[i] * m[i + 1];
+    }
+
+    bool isParamStepped(const ImageEffectParam& param)
+    {
+        if ("step" == param.interpolation ||
+            kOfxParamTypeBoolean == param.type ||
+            kOfxParamTypeChoice == param.type ||
+            kOfxParamTypeString == param.type ||
+            kOfxParamTypeCustom == param.type ||
+            "OfxParamTypeStrChoice" == param.type)
+        {
+            return true;
+        }
+        // Keys that are not numbers step too.
+        for (const auto& key : param.keys)
+        {
+            if (anyToDoubles(key.second).empty())
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    const std::any& getParamStepValue(const ImageEffectParam& param, double time)
+    {
+        if (param.keys.empty())
+            return param.value;
+        const std::any* out = &param.keys.front().second;
+        for (const auto& key : param.keys)
+        {
+            if (key.first <= time)
+            {
+                out = &key.second;
+            }
+        }
+        return *out;
+    }
+
+    std::vector<double> getParamDoubles(const ImageEffectParam& param, double time)
+    {
+        if (param.keys.empty() || isParamStepped(param))
+            return anyToDoubles(getParamStepValue(param, time));
+
+        // Each number moves on its own, through the keys that have it.
+        std::vector<std::vector<double> > values;
+        size_t count = 0;
+        for (const auto& key : param.keys)
+        {
+            values.push_back(anyToDoubles(key.second));
+            count = std::max(count, values.back().size());
+        }
+        std::vector<double> out(count, 0.0);
+        for (size_t c = 0; c < count; ++c)
+        {
+            std::vector<std::pair<double, double> > points;
+            for (size_t k = 0; k < param.keys.size(); ++k)
+            {
+                if (c < values[k].size())
+                {
+                    points.push_back({ param.keys[k].first, values[k][c] });
+                }
+            }
+            if (points.empty())
+                continue;
+            if ("smooth" == param.interpolation)
+            {
+                out[c] = evaluateMonotoneCubic(points, time);
+            }
+            else if (time <= points.front().first)
+            {
+                out[c] = points.front().second;
+            }
+            else if (time >= points.back().first)
+            {
+                out[c] = points.back().second;
+            }
+            else
+            {
+                size_t i = 0;
+                while (i < points.size() - 2 && time > points[i + 1].first)
+                {
+                    ++i;
+                }
+                const double span = points[i + 1].first - points[i].first;
+                const double t = span > 0.0 ? (time - points[i].first) / span : 0.0;
+                out[c] = points[i].second + (points[i + 1].second - points[i].second) * t;
+            }
+        }
+        return out;
+    }
+
+    std::vector<double> getParamDerivative(const ImageEffectParam& param, double time)
+    {
+        std::vector<double> out = anyToDoubles(getParamStepValue(param, time));
+        if (param.keys.size() < 2 || isParamStepped(param))
+        {
+            std::fill(out.begin(), out.end(), 0.0);
+            return out;
+        }
+        const double h = 1e-4;
+        const auto a = getParamDoubles(param, time - h);
+        const auto b = getParamDoubles(param, time + h);
+        out.resize(std::min(a.size(), b.size()));
+        for (size_t i = 0; i < out.size(); ++i)
+        {
+            out[i] = (b[i] - a[i]) / (2.0 * h);
+        }
+        return out;
+    }
+
+    std::vector<double> getParamIntegral(const ImageEffectParam& param, double time1, double time2)
+    {
+        const double sign = time2 < time1 ? -1.0 : 1.0;
+        if (time2 < time1)
+        {
+            std::swap(time1, time2);
+        }
+
+        // Between keys the value is constant, linear or cubic, so Simpson's
+        // rule over each span is exact.
+        std::vector<double> times = { time1 };
+        for (const auto& key : param.keys)
+        {
+            if (key.first > time1 && key.first < time2)
+            {
+                times.push_back(key.first);
+            }
+        }
+        times.push_back(time2);
+        std::vector<double> out;
+        const bool stepped = isParamStepped(param);
+        for (size_t i = 0; i + 1 < times.size(); ++i)
+        {
+            const double a = times[i];
+            const double b = times[i + 1];
+            if (b <= a)
+                continue;
+            std::vector<double> fa, fm, fb;
+            if (stepped)
+            {
+                // A step holds the value from the start of the span.
+                fa = fm = fb = anyToDoubles(getParamStepValue(param, a));
+            }
+            else
+            {
+                fa = getParamDoubles(param, a);
+                fm = getParamDoubles(param, (a + b) / 2.0);
+                fb = getParamDoubles(param, b);
+            }
+            const size_t n = std::min({ fa.size(), fm.size(), fb.size() });
+            out.resize(std::max(out.size(), n), 0.0);
+            for (size_t c = 0; c < n; ++c)
+            {
+                out[c] += (b - a) / 6.0 * (fa[c] + 4.0 * fm[c] + fb[c]);
+            }
+        }
+        for (auto& v : out)
+        {
+            v *= sign;
+        }
+        return out;
+    }
+
     ImageEffectNode::ImageEffectNode(
         ImageEffectPlugin& plugin,
         const OTIO_NS::AnyDictionary& metaData,
@@ -494,9 +746,13 @@ namespace toucan
             }
         }
 
-        // Set values.
+        // Set values. The "toucan" entry is toucan's own metadata.
         for (const auto& i : metaData)
         {
+            if ("toucan" == i.first)
+            {
+                continue;
+            }
             auto& out = _instance->params[i.first];
             const auto type = _plugin.paramTypes.find(i.first);
             if (type != _plugin.paramTypes.end())
@@ -513,6 +769,86 @@ namespace toucan
             {
                 out.value = i.second;
             }
+        }
+
+        // Keyframes, from the toucan metadata:
+        //
+        //     "toucan": { "keyframes": { "name": {
+        //         "interpolation": "linear",
+        //         "keys": [[time, value], ...] } } }
+        //
+        // A parameter that does not animate takes its value at the render
+        // time, and has no keys.
+        const auto toucanData = metaData.find("toucan");
+        if (toucanData != metaData.end() && toucanData->second.type() == typeid(OTIO_NS::AnyDictionary))
+        {
+            const auto& dict = std::any_cast<const OTIO_NS::AnyDictionary&>(toucanData->second);
+            const auto keyframes = dict.find("keyframes");
+            if (keyframes != dict.end() && keyframes->second.type() == typeid(OTIO_NS::AnyDictionary))
+            {
+                for (const auto& i : std::any_cast<const OTIO_NS::AnyDictionary&>(keyframes->second))
+                {
+                    const auto param = _instance->params.find(i.first);
+                    if (param == _instance->params.end() ||
+                        kOfxParamTypeParametric == param->second.type ||
+                        i.second.type() != typeid(OTIO_NS::AnyDictionary))
+                    {
+                        continue;
+                    }
+                    auto& out = param->second;
+                    const auto& spec = std::any_cast<const OTIO_NS::AnyDictionary&>(i.second);
+                    const auto interpolation = spec.find("interpolation");
+                    if (interpolation != spec.end() && interpolation->second.type() == typeid(std::string))
+                    {
+                        out.interpolation = std::any_cast<const std::string&>(interpolation->second);
+                    }
+                    const auto keys = spec.find("keys");
+                    if (keys != spec.end() && keys->second.type() == typeid(OTIO_NS::AnyVector))
+                    {
+                        for (const auto& key : std::any_cast<const OTIO_NS::AnyVector&>(keys->second))
+                        {
+                            double time = 0.0;
+                            if (key.type() == typeid(OTIO_NS::AnyVector))
+                            {
+                                const auto& pair = std::any_cast<const OTIO_NS::AnyVector&>(key);
+                                if (2 == pair.size() && anyToDouble(pair[0], time))
+                                {
+                                    out.keys.push_back({ time, pair[1] });
+                                }
+                            }
+                        }
+                        std::stable_sort(out.keys.begin(), out.keys.end(),
+                            [](const std::pair<double, std::any>& a, const std::pair<double, std::any>& b)
+                            {
+                                return a.first < b.first;
+                            });
+                    }
+                    int animates = 1;
+                    out.props.getInt(kOfxParamPropAnimates, 0, &animates);
+                    if (!animates && !out.keys.empty())
+                    {
+                        out.value = getParamStepValue(out, info.time.value());
+                        if (!isParamStepped(out))
+                        {
+                            const auto d = getParamDoubles(out, info.time.value());
+                            if (1 == d.size())
+                            {
+                                out.value = d[0];
+                            }
+                            else
+                            {
+                                OTIO_NS::AnyVector v(d.begin(), d.end());
+                                out.value = v;
+                            }
+                        }
+                        out.keys.clear();
+                    }
+                }
+            }
+        }
+        for (auto& param : _instance->params)
+        {
+            param.second.time = info.time.value();
         }
 
         // Create the plugin instance.

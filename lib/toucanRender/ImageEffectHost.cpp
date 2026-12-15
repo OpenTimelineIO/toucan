@@ -52,7 +52,9 @@ namespace toucan
         }
 
         // What the host offers: a CPU-only, background host with no
-        // interface, no tiles, no temporal access and no animation.
+        // interface, no tiles and no temporal access. Parameters animate
+        // from keyframes in the OTIO metadata; strings, choices and booleans
+        // step.
         void setHostProperties(PropertySet& props)
         {
             const int apiVersion[] = { 1, 4 };
@@ -88,9 +90,9 @@ namespace toucan
             props.setInt(kOfxImageEffectPropSetableFrameRate, 0, 0);
             props.setInt(kOfxImageEffectPropSetableFielding, 0, 0);
             props.setInt(kOfxParamHostPropSupportsCustomInteract, 0, 0);
-            props.setInt(kOfxParamHostPropSupportsStringAnimation, 0, 0);
-            props.setInt(kOfxParamHostPropSupportsChoiceAnimation, 0, 0);
-            props.setInt(kOfxParamHostPropSupportsBooleanAnimation, 0, 0);
+            props.setInt(kOfxParamHostPropSupportsStringAnimation, 0, 1);
+            props.setInt(kOfxParamHostPropSupportsChoiceAnimation, 0, 1);
+            props.setInt(kOfxParamHostPropSupportsBooleanAnimation, 0, 1);
             props.setInt(kOfxParamHostPropSupportsCustomAnimation, 0, 0);
             props.setInt(kOfxParamHostPropSupportsStrChoice, 0, 0);
             props.setInt(kOfxParamHostPropSupportsParametricAnimation, 0, 0);
@@ -204,70 +206,6 @@ namespace toucan
                 });
         }
 
-        // A curve with no points is the identity. Between points it is a
-        // monotone cubic, which does not overshoot them; outside them it
-        // holds the end values.
-        double evaluateCurve(const Curve& curve, double x)
-        {
-            const size_t n = curve.size();
-            if (0 == n)
-                return x;
-            if (1 == n || x <= curve.front().first)
-                return curve.front().second;
-            if (x >= curve.back().first)
-                return curve.back().second;
-
-            // Secants, then tangents (Fritsch and Carlson).
-            std::vector<double> h(n - 1);
-            std::vector<double> delta(n - 1);
-            for (size_t i = 0; i < n - 1; ++i)
-            {
-                h[i] = curve[i + 1].first - curve[i].first;
-                delta[i] = h[i] > 0.0 ? (curve[i + 1].second - curve[i].second) / h[i] : 0.0;
-            }
-            std::vector<double> m(n);
-            m[0] = delta[0];
-            m[n - 1] = delta[n - 2];
-            for (size_t i = 1; i < n - 1; ++i)
-            {
-                m[i] = delta[i - 1] * delta[i] <= 0.0 ? 0.0 : (delta[i - 1] + delta[i]) / 2.0;
-            }
-            for (size_t i = 0; i < n - 1; ++i)
-            {
-                if (0.0 == delta[i])
-                {
-                    m[i] = 0.0;
-                    m[i + 1] = 0.0;
-                    continue;
-                }
-                const double a = m[i] / delta[i];
-                const double b = m[i + 1] / delta[i];
-                const double r = a * a + b * b;
-                if (r > 9.0)
-                {
-                    const double t = 3.0 / std::sqrt(r);
-                    m[i] = t * a * delta[i];
-                    m[i + 1] = t * b * delta[i];
-                }
-            }
-
-            size_t i = 0;
-            while (i < n - 2 && x > curve[i + 1].first)
-            {
-                ++i;
-            }
-            if (h[i] <= 0.0)
-                return curve[i].second;
-            const double t = (x - curve[i].first) / h[i];
-            const double t2 = t * t;
-            const double t3 = t2 * t;
-            return
-                (2.0 * t3 - 3.0 * t2 + 1.0) * curve[i].second +
-                (t3 - 2.0 * t2 + t) * h[i] * m[i] +
-                (-2.0 * t3 + 3.0 * t2) * curve[i + 1].second +
-                (t3 - t2) * h[i] * m[i + 1];
-        }
-
         // A short or long label the plugin left at the default follows the
         // label it gave.
         void setLabels(PropertySet& props, const char* identifier)
@@ -335,8 +273,35 @@ namespace toucan
     namespace
     {
         // Variadic, so not lambdas.
-        OfxStatus paramGetDerivative(OfxParamHandle, OfxTime, ...) { return kOfxStatErrUnsupported; }
-        OfxStatus paramGetIntegral(OfxParamHandle, OfxTime, OfxTime, ...) { return kOfxStatErrUnsupported; }
+        OfxStatus putParamDoubles(OfxParamHandle, const std::vector<double>&, va_list);
+
+        OfxStatus paramGetDerivative(OfxParamHandle handle, OfxTime time, ...)
+        {
+            if (!handle)
+                return kOfxStatErrBadHandle;
+            va_list args;
+            va_start(args, time);
+            const OfxStatus out = putParamDoubles(
+                handle,
+                getParamDerivative(*(const ImageEffectParam*)handle, time),
+                args);
+            va_end(args);
+            return out;
+        }
+
+        OfxStatus paramGetIntegral(OfxParamHandle handle, OfxTime time1, OfxTime time2, ...)
+        {
+            if (!handle)
+                return kOfxStatErrBadHandle;
+            va_list args;
+            va_start(args, time2);
+            const OfxStatus out = putParamDoubles(
+                handle,
+                getParamIntegral(*(const ImageEffectParam*)handle, time1, time2),
+                args);
+            va_end(args);
+            return out;
+        }
         OfxStatus paramSetValue(OfxParamHandle, ...) { return kOfxStatErrUnsupported; }
         OfxStatus paramSetValueAtTime(OfxParamHandle, OfxTime, ...) { return kOfxStatErrUnsupported; }
     }
@@ -362,9 +327,9 @@ namespace toucan
         _propertySuite.propReset = &PropertySet::reset;
         _propertySuite.propGetDimension = &PropertySet::getDimension;
 
-        // Parameters are not animated: a value at a time is the value. The
-        // functions toucan does not support return an error rather than
-        // leaving the plugin a null pointer.
+        // Parameters animate from keyframes in the OTIO metadata. A plugin
+        // cannot set values or keys; the functions toucan does not support
+        // return an error rather than leaving the plugin a null pointer.
         _parameterSuite.paramDefine = &_paramDefine;
         _parameterSuite.paramGetHandle = &_paramGetHandle;
         _parameterSuite.paramSetGetPropertySet = [](OfxParamSetHandle paramSet, OfxPropertySetHandle* propHandle) -> OfxStatus
@@ -385,21 +350,90 @@ namespace toucan
         _parameterSuite.paramGetIntegral = &paramGetIntegral;
         _parameterSuite.paramSetValue = &paramSetValue;
         _parameterSuite.paramSetValueAtTime = &paramSetValueAtTime;
-        _parameterSuite.paramGetNumKeys = [](OfxParamHandle, unsigned int* numberOfKeys) -> OfxStatus
+        _parameterSuite.paramGetNumKeys = [](OfxParamHandle handle, unsigned int* numberOfKeys) -> OfxStatus
         {
-            if (!numberOfKeys)
+            const ImageEffectParam* param = (const ImageEffectParam*)handle;
+            if (!param || !numberOfKeys)
                 return kOfxStatErrBadHandle;
-            *numberOfKeys = 0;
+            *numberOfKeys = static_cast<unsigned int>(param->keys.size());
             return kOfxStatOK;
         };
-        _parameterSuite.paramGetKeyTime = [](OfxParamHandle, unsigned int, OfxTime*) -> OfxStatus
-            { return kOfxStatErrBadIndex; };
-        _parameterSuite.paramGetKeyIndex = [](OfxParamHandle, OfxTime, int, int*) -> OfxStatus
-            { return kOfxStatFailed; };
-        _parameterSuite.paramDeleteKey = [](OfxParamHandle, OfxTime) -> OfxStatus
-            { return kOfxStatErrUnsupported; };
-        _parameterSuite.paramDeleteAllKeys = [](OfxParamHandle) -> OfxStatus
-            { return kOfxStatErrUnsupported; };
+        _parameterSuite.paramGetKeyTime = [](OfxParamHandle handle, unsigned int nth, OfxTime* time) -> OfxStatus
+        {
+            const ImageEffectParam* param = (const ImageEffectParam*)handle;
+            if (!param || !time)
+                return kOfxStatErrBadHandle;
+            if (nth >= param->keys.size())
+                return kOfxStatErrBadIndex;
+            *time = param->keys[nth].first;
+            return kOfxStatOK;
+        };
+        _parameterSuite.paramGetKeyIndex = [](OfxParamHandle handle, OfxTime time, int direction, int* index) -> OfxStatus
+        {
+            // A key at the time, or the nearest before or after it.
+            const ImageEffectParam* param = (const ImageEffectParam*)handle;
+            if (!param || !index)
+                return kOfxStatErrBadHandle;
+            const double delta = 1e-6;
+            const int n = static_cast<int>(param->keys.size());
+            if (0 == direction)
+            {
+                for (int i = 0; i < n; ++i)
+                {
+                    if (std::fabs(param->keys[i].first - time) <= delta)
+                    {
+                        *index = i;
+                        return kOfxStatOK;
+                    }
+                }
+            }
+            else if (direction < 0)
+            {
+                for (int i = n - 1; i >= 0; --i)
+                {
+                    if (param->keys[i].first < time - delta)
+                    {
+                        *index = i;
+                        return kOfxStatOK;
+                    }
+                }
+            }
+            else
+            {
+                for (int i = 0; i < n; ++i)
+                {
+                    if (param->keys[i].first > time + delta)
+                    {
+                        *index = i;
+                        return kOfxStatOK;
+                    }
+                }
+            }
+            return kOfxStatFailed;
+        };
+        _parameterSuite.paramDeleteKey = [](OfxParamHandle handle, OfxTime time) -> OfxStatus
+        {
+            ImageEffectParam* param = (ImageEffectParam*)handle;
+            if (!param)
+                return kOfxStatErrBadHandle;
+            for (auto i = param->keys.begin(); i != param->keys.end(); ++i)
+            {
+                if (std::fabs(i->first - time) <= 1e-6)
+                {
+                    param->keys.erase(i);
+                    return kOfxStatOK;
+                }
+            }
+            return kOfxStatErrBadIndex;
+        };
+        _parameterSuite.paramDeleteAllKeys = [](OfxParamHandle handle) -> OfxStatus
+        {
+            ImageEffectParam* param = (ImageEffectParam*)handle;
+            if (!param)
+                return kOfxStatErrBadHandle;
+            param->keys.clear();
+            return kOfxStatOK;
+        };
         _parameterSuite.paramCopy = [](OfxParamHandle, OfxParamHandle, OfxTime, const OfxRangeD*) -> OfxStatus
             { return kOfxStatErrUnsupported; };
         _parameterSuite.paramEditBegin = [](OfxParamSetHandle, const char*) -> OfxStatus
@@ -487,7 +521,7 @@ namespace toucan
             const Curve* curve = getCurve(param, curveIndex);
             if (!curve || !value)
                 return kOfxStatErrBadHandle;
-            *value = evaluateCurve(*curve, position);
+            *value = evaluateMonotoneCubic(*curve, position);
             return kOfxStatOK;
         };
         _parametricSuite.parametricParamGetNControlPoints = [](OfxParamHandle param, int curveIndex, double, int* count) -> OfxStatus
@@ -784,7 +818,7 @@ namespace toucan
             props.setString(kOfxParamPropHint, 0, "");
             props.setString(kOfxParamPropScriptName, 0, name);
             props.setString(kOfxParamPropParent, 0, "");
-            props.setInt(kOfxParamPropAnimates, 0, 0);
+            props.setInt(kOfxParamPropAnimates, 0, 1);
             if (0 == strcmp(paramType, kOfxParamTypeDouble) ||
                 0 == strcmp(paramType, kOfxParamTypeDouble2D) ||
                 0 == strcmp(paramType, kOfxParamTypeDouble3D))
@@ -845,36 +879,6 @@ namespace toucan
 
     namespace
     {
-        // A number however the JSON or the default happened to store it.
-        bool toDouble(const std::any& a, double& out)
-        {
-            if (a.type() == typeid(double)) out = std::any_cast<double>(a);
-            else if (a.type() == typeid(float)) out = std::any_cast<float>(a);
-            else if (a.type() == typeid(int64_t)) out = std::any_cast<int64_t>(a);
-            else if (a.type() == typeid(int)) out = std::any_cast<int>(a);
-            else if (a.type() == typeid(bool)) out = std::any_cast<bool>(a) ? 1.0 : 0.0;
-            else return false;
-            return true;
-        }
-
-        std::vector<double> toDoubles(const std::any& a)
-        {
-            std::vector<double> out;
-            double d = 0.0;
-            if (toDouble(a, d))
-            {
-                out.push_back(d);
-            }
-            else if (a.type() == typeid(OTIO_NS::AnyVector))
-            {
-                for (const auto& i : std::any_cast<const OTIO_NS::AnyVector&>(a))
-                {
-                    out.push_back(toDouble(i, d) ? d : 0.0);
-                }
-            }
-            return out;
-        }
-
         // How many values a parameter type carries, and whether the plugin
         // reads them as doubles, ints or strings.
         struct ParamShape
@@ -903,7 +907,7 @@ namespace toucan
 
     namespace
     {
-    OfxStatus getParamValue(OfxParamHandle handle, va_list args)
+    OfxStatus getParamValue(OfxParamHandle handle, double time, va_list args)
     {
         // The plugin passes pointers of the declared type, so the value is
         // written by that type whatever the JSON or the default stored.
@@ -924,22 +928,23 @@ namespace toucan
             // and an error.
             static char empty[] = "";
             char** out = va_arg(args, char**);
-            if (param->value.type() != typeid(std::string))
+            const std::any& value = getParamStepValue(*param, time);
+            if (value.type() != typeid(std::string))
             {
                 *out = empty;
                 return kOfxStatFailed;
             }
-            *out = const_cast<char*>(std::any_cast<const std::string&>(param->value).c_str());
+            *out = const_cast<char*>(std::any_cast<const std::string&>(value).c_str());
         }
         else
         {
-            const std::vector<double> values = toDoubles(param->value);
+            const std::vector<double> values = getParamDoubles(*param, time);
             for (int i = 0; i < shape.count; ++i)
             {
                 const double value = i < values.size() ? values[i] : 0.0;
                 if (ParamShape::Int == shape.kind)
                 {
-                    *va_arg(args, int*) = static_cast<int>(value);
+                    *va_arg(args, int*) = static_cast<int>(std::lround(value));
                 }
                 else
                 {
@@ -949,13 +954,29 @@ namespace toucan
         }
         return kOfxStatOK;
     }
+
+    // The derivative or the integral: doubles only.
+    OfxStatus putParamDoubles(OfxParamHandle handle, const std::vector<double>& values, va_list args)
+    {
+        const ImageEffectParam* param = (const ImageEffectParam*)handle;
+        const ParamShape shape = getParamShape(param->type);
+        if (0 == shape.count || shape.kind != ParamShape::Double)
+            return kOfxStatErrUnsupported;
+        for (int i = 0; i < shape.count; ++i)
+        {
+            *va_arg(args, double*) = i < values.size() ? values[i] : 0.0;
+        }
+        return kOfxStatOK;
+    }
     }
 
     OfxStatus ImageEffectHost::_paramGetValue(OfxParamHandle handle, ...)
     {
         va_list args;
         va_start(args, handle);
-        const OfxStatus out = getParamValue(handle, args);
+        const OfxStatus out = handle ?
+            getParamValue(handle, ((const ImageEffectParam*)handle)->time, args) :
+            kOfxStatErrBadHandle;
         va_end(args);
         return out;
     }
@@ -964,7 +985,7 @@ namespace toucan
     {
         va_list args;
         va_start(args, time);
-        const OfxStatus out = getParamValue(handle, args);
+        const OfxStatus out = getParamValue(handle, time, args);
         va_end(args);
         return out;
     }

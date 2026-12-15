@@ -1,11 +1,13 @@
 set(HEADERS
     CompTest.h
+    ImageEffectTest.h
     ImageGraphTest.h
     PropertySetTest.h
     ReadTest.h)
 
 set(SOURCE
     CompTest.cpp
+    ImageEffectTest.cpp
     ImageGraphTest.cpp
     PropertySetTest.cpp
     ReadTest.cpp)
